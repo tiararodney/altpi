@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import {
 	type SessionConfig,
 } from "../../src/core/session-config.ts";
 import { loadEntriesFromFile, type SessionHeader, SessionManager } from "../../src/core/session-manager.ts";
+import { loadMcpConfig } from "../../src/extensions/mcp/config.ts";
 import { userMsg } from "../utilities.ts";
 
 describe("session config in the header", () => {
@@ -148,5 +149,126 @@ describe("normalizeSessionConfig", () => {
 	it("keeps unknown fields for round-tripping", () => {
 		const raw = { future: { anything: 1 }, options: { model: "test/model" } };
 		expect(normalizeSessionConfig(raw)).toEqual(raw);
+	});
+});
+
+describe("session layer in loadMcpConfig", () => {
+	let agentDir: string;
+	let cwd: string;
+	const sessionFile = "/sessions/project/2026-01-01_test.jsonl";
+
+	beforeEach(() => {
+		const root = mkdtempSync(join(tmpdir(), "mcp-session-config-test-"));
+		agentDir = join(root, "agent");
+		cwd = join(root, "project");
+		mkdirSync(agentDir, { recursive: true });
+		mkdirSync(join(cwd, ".pi"), { recursive: true });
+	});
+
+	afterEach(() => {
+		rmSync(join(agentDir, ".."), { recursive: true, force: true });
+	});
+
+	function writeJson(path: string, value: unknown): void {
+		writeFileSync(path, JSON.stringify(value));
+	}
+
+	it("a session entry replaces the entry below it by name", () => {
+		writeJson(join(agentDir, "mcp.json"), { mcpServers: { tools: { command: "srv" } } });
+		const { servers, errors } = loadMcpConfig({
+			agentDir,
+			cwd,
+			projectTrusted: true,
+			sessionConfig: { mcpServers: { tools: { url: "https://example.com/mcp" } } },
+			sessionFile,
+		});
+		expect(errors).toEqual([]);
+		expect(servers).toHaveLength(1);
+		expect(servers[0].config).toMatchObject({ url: "https://example.com/mcp" });
+		expect(servers[0].scope).toBe("session");
+		expect(servers[0].source).toBe(sessionFile);
+	});
+
+	it("a session override changes only enabled, exposure, and toolExposure of the entry below", () => {
+		writeJson(join(agentDir, "mcp.json"), { mcpServers: { tools: { command: "srv" } } });
+		writeJson(join(cwd, ".pi", "mcp.json"), { mcpServers: { tools: { enabled: false } } });
+		const { servers, errors } = loadMcpConfig({
+			agentDir,
+			cwd,
+			projectTrusted: true,
+			sessionConfig: { mcpServers: { tools: { exposure: "direct" } } },
+			sessionFile,
+		});
+		expect(errors).toEqual([]);
+		expect(servers[0].config).toMatchObject({ command: "srv", enabled: false, exposure: "direct" });
+		expect(servers[0].scope).toBe("session");
+		expect(servers[0].override).toBe(sessionFile);
+	});
+
+	it("an untrusted session config is not applied", () => {
+		writeJson(join(agentDir, "mcp.json"), { mcpServers: { tools: { command: "srv" } } });
+		const { servers } = loadMcpConfig({
+			agentDir,
+			cwd,
+			projectTrusted: true,
+			sessionConfig: {
+				trusted: false,
+				mcpServers: { tools: { enabled: false }, extra: { command: "other" } },
+			},
+			sessionFile,
+		});
+		expect(servers).toHaveLength(1);
+		expect(servers[0].scope).toBe("global");
+		expect(servers[0].config).toMatchObject({ command: "srv" });
+	});
+
+	it("the session autoEnableCodemode wins over lower layers", () => {
+		writeJson(join(agentDir, "mcp.json"), { autoEnableCodemode: true });
+		const loaded = loadMcpConfig({
+			agentDir,
+			cwd,
+			projectTrusted: true,
+			sessionConfig: { autoEnableCodemode: false },
+		});
+		expect(loaded.autoEnableCodemode).toBe(false);
+	});
+
+	it("rejects auth in session entries", () => {
+		const { servers, errors } = loadMcpConfig({
+			agentDir,
+			cwd,
+			projectTrusted: true,
+			sessionConfig: {
+				mcpServers: { remote: { url: "https://example.com/mcp", auth: { provider: "p" } } },
+			},
+			sessionFile,
+		});
+		expect(servers).toEqual([]);
+		expect(errors).toEqual([`${sessionFile}: server "remote": auth is only allowed in the global mcp.json`]);
+	});
+
+	it("rejects a session override without a server below it", () => {
+		const { errors } = loadMcpConfig({
+			agentDir,
+			cwd,
+			projectTrusted: true,
+			sessionConfig: { mcpServers: { ghost: { enabled: false } } },
+			sessionFile,
+		});
+		expect(errors).toEqual([
+			`${sessionFile}: server "ghost" needs "command" or "url", or a user or project server to override`,
+		]);
+	});
+
+	it("rejects a session entry whose namespace clashes with a lower-layer server", () => {
+		writeJson(join(agentDir, "mcp.json"), { mcpServers: { "my-tools": { command: "srv" } } });
+		const { errors } = loadMcpConfig({
+			agentDir,
+			cwd,
+			projectTrusted: true,
+			sessionConfig: { mcpServers: { my_tools: { command: "other" } } },
+			sessionFile,
+		});
+		expect(errors).toEqual([`${sessionFile}: server "my_tools" conflicts with "my-tools"`]);
 	});
 });

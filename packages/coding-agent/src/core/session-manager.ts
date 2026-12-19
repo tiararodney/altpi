@@ -262,6 +262,7 @@ export type ReadonlySessionManager = Pick<
 	| "buildContextEntries"
 	| "buildSessionProjection"
 	| "getHeader"
+	| "getSessionConfig"
 	| "getEntries"
 	| "getTree"
 	| "getSessionName"

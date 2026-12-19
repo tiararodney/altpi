@@ -97,6 +97,10 @@ See [Sessions and Context](sessions.md) for resuming, forking, naming, and stori
   Forks a session, chosen by file path or full/partial ID, into a new session in the current directory.
 - `--session-dir <dir>`<br>
   Overrides storage and lookup. It takes precedence over `PI_CODING_AGENT_SESSION_DIR` and the `sessionDir` setting.
+- `--session-mcp-config <file>`<br>
+  Merges the `mcpServers` of an `mcp.json`-shaped file into the session's configuration layer (repeatable). The layer is seeded for new sessions and patched for resumed ones; see [Session Format](session-format.md#session-config-layer).
+- `--session-extensions <path>`<br>
+  Adds an extension file or directory to the session's configuration layer (repeatable). Paths resolve against the session's working directory.
 - `--agent-dir <dir>`<br>
   Uses `<dir>` as the config directory (settings, auth, models, resources, and the default session storage) instead of `~/.pi/agent`. It takes precedence over `PI_CODING_AGENT_DIR` and is passed on to processes Pi starts. Works with subcommands too, such as `pi --agent-dir <dir> install <source>`.
 - `--no-session`<br>

@@ -95,26 +95,38 @@ session version bump: `config` is an optional header field.
 
 ## Commands and CLI
 
-- `/mcp` gains "Enable in this session" / "Disable in this session" alongside the
-  project variants; the source column shows `session`. Session-scope changes are saved
-  to the header via `patchMcpServerConfig`.
-- `/session-config` shows the session config block and offers entry into editing
-  (structured edits for MCP entries; the header JSON for anything else).
-- New flags: `--mcp-config <file>` (merge a file's `mcpServers` into the session layer)
-  and `--extensions <dir>` (repeatable, adds to `extensions.paths`). On a new session
-  they seed the header; on a resumed session they patch it. Explicit flags are user
-  intent, so they persist.
+- `/mcp` offers "Enable in this session" / "Disable in this session" alongside the
+  project variants for any non-session server; the source column shows `session`.
+  Session-scope changes are saved to the header via `patchMcpServerConfig`, including
+  exposure changes of session-defined servers.
+- `/session-config` shows the config block and applies a foreign session's unconfirmed
+  config. Structured editing is `/mcp`'s job (it edits session entries); anything else
+  is edited in the header JSON directly. (The planned structured editing for the rest
+  is not implemented yet.)
+- Flags: `--session-mcp-config <file>` (merge a file's `mcpServers` into the session
+  layer) and `--session-extensions <path>` (repeatable, adds to `extensions.paths` as
+  written). They are named `--session-*` because `--extensions` already exists for
+  temporary per-run loading. On a new session they seed the header; on a resumed
+  session they patch it. Explicit flags are user intent, so they persist. Neither is
+  an OSC 7577 resume flag: the header carries them.
 
 ## Security
 
 Session config can name MCP servers and extensions, which can execute code
 (`env: { "X": "!command" }`, extension files). A locally created session is trusted
-like local project config. A session file that arrives from elsewhere (`/import`, a
-shared file) is not: its `config` is not applied until the user confirms it once (a
-dialog listing the servers and extension paths it adds), and the confirmation is
-recorded in the header (`config.trusted: true`). This is open decision 1 in the
-README; the alternative is to strip config on import, which loses the orchestrator's
-use case for imported sessions.
+like local project config. A session file that arrives from elsewhere is not:
+
+- `/import` and opening or forking a session by explicit file path mark the header
+  config `trusted: false` when it carries no `trusted` value yet. Forks of confirmed
+  sessions keep their confirmation.
+- Unconfirmed config is not applied (`loadMcpConfig` and the resource loader skip it),
+  and startup reports a warning that names `/session-config`.
+- `/session-config` lists what the config adds and applies it (`trusted: true`) after a
+  confirmation dialog, or directly with `/session-config apply`. Applying reloads
+  resources. This replaces the planned import-time dialog: one command owns review,
+  confirmation, and later inspection, and shell/RPC modes get an explicit `apply`.
+
+Open decision 1 from the README, resolved as described.
 
 ## Tests
 

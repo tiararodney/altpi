@@ -204,6 +204,33 @@ export function mergeSessionExtensionPaths(config: SessionConfig | undefined, pa
 }
 
 /**
+ * Merge a spawn scope under a spawn's own config: the overlay wins per key, `mcpServers` merge by
+ * name, and `extensions` lists concatenate. Returns either when the other is absent.
+ */
+export function mergeSessionConfigs(
+	base: SessionConfig | undefined,
+	overlay: SessionConfig | undefined,
+): SessionConfig | undefined {
+	if (!base) return overlay;
+	if (!overlay) return base;
+	const extensions =
+		base.extensions || overlay.extensions
+			? {
+					paths: [...new Set([...(base.extensions?.paths ?? []), ...(overlay.extensions?.paths ?? [])])],
+					disabled: [...new Set([...(base.extensions?.disabled ?? []), ...(overlay.extensions?.disabled ?? [])])],
+				}
+			: undefined;
+	return {
+		...base,
+		...overlay,
+		...(base.mcpServers || overlay.mcpServers ? { mcpServers: { ...base.mcpServers, ...overlay.mcpServers } } : {}),
+		...(extensions ? { extensions } : {}),
+		options: overlay.options ? { ...base.options, ...overlay.options } : base.options,
+		orchestrator: overlay.orchestrator ? { ...base.orchestrator, ...overlay.orchestrator } : base.orchestrator,
+	};
+}
+
+/**
  * Mark a foreign session's config unconfirmed (`trusted: false`), so it is not applied until the user
  * applies it with `/session-config`. A config that carries its own `trusted` value is returned as is.
  */

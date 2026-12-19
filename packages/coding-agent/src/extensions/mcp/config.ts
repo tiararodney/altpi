@@ -33,7 +33,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isMcpServerOverride, mcpNamespace } from "@earendil-works/pi-mcp";
 import { CONFIG_DIR_NAME } from "../../config.ts";
-import { type McpExposure, type McpServerConfig, validateMcpServerConfig } from "../../core/mcp-servers.ts";
+import {
+	applyMcpServerConfigPatch,
+	type McpServerConfig,
+	type McpServerConfigPatch,
+	validateMcpServerConfig,
+} from "../../core/mcp-servers.ts";
 import { stripBom } from "../../utils/text.ts";
 
 export type {
@@ -41,6 +46,7 @@ export type {
 	McpHttpServerConfig,
 	McpOAuthConfig,
 	McpServerConfig,
+	McpServerConfigPatch,
 	McpStdioServerConfig,
 } from "../../core/mcp-servers.ts";
 export { getMcpToolExposure } from "../../core/mcp-servers.ts";
@@ -148,12 +154,6 @@ export function loadMcpConfig(options: { agentDir: string; cwd: string; projectT
 	};
 }
 
-/** Settings `/mcp` changes. `enabled: true` and `exposure: "codemode"` are the defaults and remove the key. */
-export interface McpServerConfigPatch {
-	enabled?: boolean;
-	exposure?: McpExposure;
-}
-
 /**
  * Change one server's settings in the `mcp.json` that defines or overrides it. With `override`, a
  * missing entry is added as an override. Overrides keep default values, since they replace the global
@@ -172,15 +172,7 @@ export function updateMcpServerConfig(
 			parsed.mcpServers = { ...servers, [name]: server };
 		}
 		if (!isRecord(server)) throw new Error(`${path} does not define MCP server "${name}"`);
-		const keepDefaults = isMcpServerOverride(server);
-		if (patch.enabled !== undefined) {
-			if (patch.enabled && !keepDefaults) delete server.enabled;
-			else server.enabled = patch.enabled;
-		}
-		if (patch.exposure !== undefined) {
-			if (patch.exposure === "codemode" && !keepDefaults) delete server.exposure;
-			else server.exposure = patch.exposure;
-		}
+		applyMcpServerConfigPatch(server, patch);
 		return true;
 	});
 }

@@ -31,6 +31,7 @@ import { createInterface } from "readline";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
+import type { McpServerConfigPatch } from "./mcp-servers.ts";
 import {
 	type BashExecutionMessage,
 	type CustomMessage,
@@ -38,6 +39,7 @@ import {
 	createCompactionSummaryMessage,
 	createCustomMessage,
 } from "./messages.ts";
+import { normalizeSessionConfig, patchSessionMcpServerConfig, type SessionConfig } from "./session-config.ts";
 export const CURRENT_SESSION_VERSION = 3;
 
 export interface SessionHeader {
@@ -47,11 +49,15 @@ export interface SessionHeader {
 	timestamp: string;
 	cwd: string;
 	parentSession?: string;
+	/** Per-session configuration layer, see `SessionConfig`. */
+	config?: SessionConfig;
 }
 
 export interface NewSessionOptions {
 	id?: string;
 	parentSession?: string;
+	/** Seeds the header's `config` block. */
+	config?: SessionConfig;
 }
 
 export interface SessionEntryBase {
@@ -1089,6 +1095,7 @@ export class SessionManager {
 			timestamp,
 			cwd: this.cwd,
 			parentSession: options?.parentSession,
+			config: options?.config,
 		};
 		this.fileEntries = [header];
 		this.byId.clear();
@@ -1557,6 +1564,29 @@ export class SessionManager {
 		return h ? (h as SessionHeader) : null;
 	}
 
+	/**
+	 * The session configuration layer (the header's `config` block), normalized. Session files are
+	 * wire input, so hand-edited or foreign fields are coerced to the declared shape.
+	 */
+	getSessionConfig(): SessionConfig | undefined {
+		return normalizeSessionConfig(this.getHeader()?.config);
+	}
+
+	/** Replace the session configuration layer and rewrite the session file. Undefined removes it. */
+	setSessionConfig(config: SessionConfig | undefined): void {
+		const header = this.getHeader();
+		if (!header) return;
+		header.config = config;
+		// _persist() creates the session file with the first conversation entry; rewriting before that
+		// would create the file early and leak a session without a conversation.
+		if (this.flushed) this._rewriteFile();
+	}
+
+	/** Patch one session-layer `mcpServers` entry (see `patchSessionMcpServerConfig`) and save. */
+	patchMcpServerConfig(name: string, patch: McpServerConfigPatch, options: { override?: boolean } = {}): void {
+		this.setSessionConfig(patchSessionMcpServerConfig(this.getSessionConfig(), name, patch, options));
+	}
+
 	/** Number of session entries (excludes header), without copying them like `getEntries()`. */
 	getEntryCount(): number {
 		return this.byId.size;
@@ -1729,6 +1759,7 @@ export class SessionManager {
 			timestamp,
 			cwd: this.cwd,
 			parentSession: this.persist ? previousSessionFile : undefined,
+			config: this.getSessionConfig(),
 		};
 
 		// Collect labels for entries in the path
@@ -1900,6 +1931,7 @@ export class SessionManager {
 			timestamp,
 			cwd: resolvedTargetCwd,
 			parentSession: resolvedSourcePath,
+			config: normalizeSessionConfig(sourceHeader.config),
 		};
 		// Write the header and all non-header entries through one fd. Reopening the file per entry
 		// is slow where open/close is expensive (e.g. filesystem security monitors).

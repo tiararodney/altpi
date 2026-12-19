@@ -192,6 +192,7 @@ import { piLogoLines, piWordmark, supportsPiLogo } from "./components/pi-logo.ts
 import { createLoginMenuSelector } from "./components/radius-login-selector.ts";
 import { ScopedModelsSelectorComponent } from "./components/scoped-models-selector.ts";
 import { SessionSelectorComponent } from "./components/session-selector.ts";
+import { SessionSwitcherComponent } from "./components/session-switcher.ts";
 import { SettingsSelectorComponent } from "./components/settings-selector.ts";
 import { SkillInvocationMessageComponent } from "./components/skill-invocation-message.ts";
 import {
@@ -3433,6 +3434,9 @@ export class InteractiveMode {
 		this.defaultEditor.onAction("app.session.tree", () => this.showTreeSelector());
 		this.defaultEditor.onAction("app.session.fork", () => this.showUserMessageSelector());
 		this.defaultEditor.onAction("app.session.resume", () => this.showSessionSelector());
+		this.defaultEditor.onAction("app.session.switcher", () => this.showSessionSwitcher());
+		this.defaultEditor.onAction("app.session.next", () => this.cycleSession(1));
+		this.defaultEditor.onAction("app.session.previous", () => this.cycleSession(-1));
 
 		this.defaultEditor.onChange = (text: string) => {
 			const wasBashMode = this.isBashMode;
@@ -3648,6 +3652,11 @@ export class InteractiveMode {
 			}
 			if (text === "/dementedelves") {
 				this.handleDementedDelves();
+				this.editor.setText("");
+				return;
+			}
+			if (text === "/sessions") {
+				this.showSessionSwitcher();
 				this.editor.setText("");
 				return;
 			}
@@ -6190,6 +6199,44 @@ export class InteractiveMode {
 			);
 			return { component: selector, focus: selector };
 		});
+	}
+
+	/** The session switcher: an overlay over the hosted sessions; Enter switches, Esc closes. */
+	private showSessionSwitcher(): void {
+		this.showSelector((done) => {
+			const switcher = new SessionSwitcherComponent(
+				this.host.list(),
+				this.sessionManager.getSessionId(),
+				this.keybindings,
+				(sessionId) => {
+					done();
+					void this.switchToHostedId(sessionId);
+				},
+				() => {
+					done();
+					this.ui.requestRender();
+				},
+				() => this.ui.requestRender(),
+			);
+			return { component: switcher, focus: switcher };
+		});
+	}
+
+	/** Switch to the next or previous hosted session, wrapping around. */
+	private async cycleSession(delta: 1 | -1): Promise<void> {
+		const sessions = this.host.list();
+		if (sessions.length < 2) return;
+		const currentId = this.sessionManager.getSessionId();
+		const index = sessions.findIndex((session) => session.id === currentId);
+		const next = sessions[(index + delta + sessions.length) % sessions.length];
+		if (next && next.id !== currentId) await this.switchToHostedId(next.id);
+	}
+
+	/** Switch the UI to a hosted session by id, unless extensions veto the switch. */
+	private async switchToHostedId(sessionId: string): Promise<void> {
+		const entry = this.host.get(sessionId);
+		if (!entry || sessionId === this.sessionManager.getSessionId()) return;
+		await this.switchToHostedSession(entry);
 	}
 
 	/** Replacement hooks for the active runtime's wrapper (extension /fork and /import replace in place). */

@@ -19,7 +19,7 @@ export type SessionMcpServers = Record<string, unknown>;
 export interface SessionExtensionsConfig {
 	/** Extra extension files or directories, resolved against the session working directory. */
 	paths?: string[];
-	/** Extensions to skip, by name or resource path key. */
+	/** Extensions to skip: a built-in's name (such as `mcp`), or an extension path as written or resolved. */
 	disabled?: string[];
 }
 

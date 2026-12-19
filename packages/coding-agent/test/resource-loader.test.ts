@@ -30,6 +30,70 @@ describe("DefaultResourceLoader", () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	});
 
+	describe("session extension config", () => {
+		function writeExtension(name: string): void {
+			const dir = join(cwd, "session-exts");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, name), "export default function() {}");
+		}
+
+		it("loads extension paths from the session config, resolved against the session cwd", async () => {
+			writeExtension("ext.ts");
+			const loader = new DefaultResourceLoader({
+				cwd,
+				agentDir,
+				sessionConfig: { extensions: { paths: ["./session-exts/ext.ts"] } },
+			});
+			await loader.reload();
+
+			const { extensions } = loader.getExtensions();
+			expect(extensions).toHaveLength(1);
+			expect(extensions[0].sourceInfo.source).toBe("session");
+		});
+
+		it("skips extensions named in the session disabled list", async () => {
+			writeExtension("a.ts");
+			writeExtension("b.ts");
+			const loader = new DefaultResourceLoader({
+				cwd,
+				agentDir,
+				sessionConfig: {
+					extensions: { paths: ["./session-exts/a.ts", "./session-exts/b.ts"], disabled: ["./session-exts/a.ts"] },
+				},
+			});
+			await loader.reload();
+
+			const { extensions } = loader.getExtensions();
+			expect(extensions).toHaveLength(1);
+			expect(extensions[0].path).toContain("b.ts");
+		});
+
+		it("ignores untrusted session config", async () => {
+			writeExtension("ext.ts");
+			const loader = new DefaultResourceLoader({
+				cwd,
+				agentDir,
+				sessionConfig: { trusted: false, extensions: { paths: ["./session-exts/ext.ts"] } },
+			});
+			await loader.reload();
+
+			expect(loader.getExtensions().extensions).toHaveLength(0);
+		});
+
+		it("does not load session extension paths with noExtensions", async () => {
+			writeExtension("ext.ts");
+			const loader = new DefaultResourceLoader({
+				cwd,
+				agentDir,
+				sessionConfig: { extensions: { paths: ["./session-exts/ext.ts"] } },
+				noExtensions: true,
+			});
+			await loader.reload();
+
+			expect(loader.getExtensions().extensions).toHaveLength(0);
+		});
+	});
+
 	describe("reload", () => {
 		it("should initialize with empty results before reload", () => {
 			const loader = new DefaultResourceLoader({ cwd, agentDir });

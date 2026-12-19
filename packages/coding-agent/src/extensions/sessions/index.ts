@@ -7,11 +7,23 @@
 
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionToolContext } from "../../core/extensions/types.ts";
+import type { SessionConfig } from "../../core/session-config.ts";
 import type { HostedSessionInfo, SessionHostFacade } from "../../core/session-host.ts";
 
 function requireSessions(ctx: ExtensionToolContext): SessionHostFacade {
 	if (!ctx.sessions) throw new Error("This session runs without a session host (single-session mode).");
 	return ctx.sessions;
+}
+
+/** A session may drive the sessions it owns; other sessions wait for the policy layer. */
+function requireOwned(ctx: ExtensionToolContext, sessions: SessionHostFacade, sessionId: string): HostedSessionInfo {
+	const info = sessions.get(sessionId);
+	if (!info) throw new Error(`No session "${sessionId}".`);
+	const self = ctx.sessionManager.getSessionId();
+	if (info.owner?.sessionId !== self) {
+		throw new Error(`Session "${sessionId}" is not owned by this session.`);
+	}
+	return info;
 }
 
 function text(value: string): AgentToolResult {
@@ -81,6 +93,85 @@ export default function sessionsExtension(pi: ExtensionAPI): void {
 			if (!sessions.get(params.sessionId)) return text(`No session "${params.sessionId}".`);
 			const lines = sessions.read(params.sessionId, params.limit);
 			return text(lines.length === 0 ? "(no messages)" : lines.join("\n"));
+		},
+	});
+
+	pi.registerTool({
+		name: "sessions_spawn",
+		label: "Spawn session",
+		description:
+			"Create (or acquire by identity) a session owned by this session and start it working. Scoping (tools, MCP servers, extensions, model) goes in sessionConfig, which is this session's config layer for the child.",
+		parameters: Type.Object({
+			prompt: Type.Optional(Type.String({ description: "First message; the child starts working on it" })),
+			identity: Type.Optional(
+				Type.String({ description: "Stable identity like user:bob; get-or-create, unique per host" }),
+			),
+			cwd: Type.Optional(Type.String({ description: "Working directory (default: this session's)" })),
+			sessionConfig: Type.Optional(
+				Type.Unknown({ description: "Session config block: mcpServers, extensions, options (tools, model, ...)" }),
+			),
+		}),
+		exposure: "direct",
+		defaultActive: false,
+		execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+			const sessions = requireSessions(ctx);
+			const info = await sessions.acquire({
+				identity: params.identity,
+				cwd: params.cwd,
+				// Tool arguments are wire input; normalizeSessionConfig checks the block at the trust boundary.
+				sessionConfig: params.sessionConfig as SessionConfig | undefined,
+			});
+			if (params.prompt) await sessions.send(info.id, params.prompt);
+			return text(`Spawned ${formatInfo(info)}${params.prompt ? "\nStarted with the prompt." : ""}`);
+		},
+	});
+
+	pi.registerTool({
+		name: "sessions_send",
+		label: "Send to session",
+		description: "Queue a prompt in a session this session owns. Queuing while it works steers or follows it.",
+		parameters: Type.Object({
+			sessionId: Type.String({ description: "Session id from sessions_list" }),
+			prompt: Type.String({ description: "Prompt to run in the session" }),
+		}),
+		exposure: "direct",
+		defaultActive: false,
+		execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+			const sessions = requireSessions(ctx);
+			requireOwned(ctx, sessions, params.sessionId);
+			await sessions.send(params.sessionId, params.prompt);
+			return text(`Queued in ${params.sessionId}.`);
+		},
+	});
+
+	pi.registerTool({
+		name: "sessions_abort",
+		label: "Abort session turn",
+		description: "Abort the current turn of a session this session owns. The session keeps running.",
+		parameters: Type.Object({ sessionId: Type.String({ description: "Session id from sessions_list" }) }),
+		exposure: "direct",
+		defaultActive: false,
+		execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+			const sessions = requireSessions(ctx);
+			requireOwned(ctx, sessions, params.sessionId);
+			await sessions.abort(params.sessionId);
+			return text(`Aborted ${params.sessionId}.`);
+		},
+	});
+
+	pi.registerTool({
+		name: "sessions_close",
+		label: "Close session",
+		description:
+			"Close a session this session owns: it stops running with the normal teardown. Its session file stays.",
+		parameters: Type.Object({ sessionId: Type.String({ description: "Session id from sessions_list" }) }),
+		exposure: "direct",
+		defaultActive: false,
+		execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+			const sessions = requireSessions(ctx);
+			requireOwned(ctx, sessions, params.sessionId);
+			await sessions.close(params.sessionId);
+			return text(`Closed ${params.sessionId}.`);
 		},
 	});
 }

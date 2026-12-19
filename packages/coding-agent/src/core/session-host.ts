@@ -125,6 +125,19 @@ export class SessionHost {
 	}
 
 	/**
+	 * Register an existing runtime as a hosted session, for a session the app started before the
+	 * host existed (the startup session). Closing it later disposes the runtime.
+	 */
+	adopt(runtime: AgentSessionRuntime): HostedSession {
+		const id = runtime.session.sessionManager.getSessionId();
+		const existing = this.sessions.get(id);
+		if (existing) return existing;
+		const entry = this.register(runtime.session.sessionManager);
+		entry.attach(runtime);
+		return entry;
+	}
+
+	/**
 	 * Create a new hosted session. The session file is written with its first conversation entry.
 	 * Throws when `options.identity` is already running or exists as a session file: identities are
 	 * unique, use `acquire()` for get-or-create.
@@ -288,13 +301,7 @@ export class SessionHost {
 		sessionManager: SessionManager,
 		options: { sessionStartEvent?: SessionStartEvent; sessionOptions?: RuntimeSessionOptions },
 	): Promise<HostedSession> {
-		const id = sessionManager.getSessionId();
-		const entry = new HostedSessionImpl(this, id, sessionManager);
-		this.sessions.set(id, entry);
-		const identity = sessionManager.getHeader()?.identity;
-		if (identity) this.idsByIdentity.set(identity, id);
-		const file = sessionManager.getSessionFile();
-		if (file) this.idsByFile.set(getResourcePathKey(file), id);
+		const entry = this.register(sessionManager);
 		try {
 			const runtime = await createAgentSessionRuntime(this.createRuntime, {
 				cwd: sessionManager.getCwd(),
@@ -308,6 +315,17 @@ export class SessionHost {
 			entry.fail(error);
 			throw error;
 		}
+		return entry;
+	}
+
+	private register(sessionManager: SessionManager): HostedSessionImpl {
+		const id = sessionManager.getSessionId();
+		const entry = new HostedSessionImpl(this, id, sessionManager);
+		this.sessions.set(id, entry);
+		const identity = sessionManager.getHeader()?.identity;
+		if (identity) this.idsByIdentity.set(identity, id);
+		const file = sessionManager.getSessionFile();
+		if (file) this.idsByFile.set(getResourcePathKey(file), id);
 		return entry;
 	}
 }
@@ -382,7 +400,8 @@ class HostedSessionImpl implements HostedSession {
 		this._runtime = runtime;
 		this.unsubscribe = runtime.session.subscribe(this.handleEvent);
 		runtime.session.bindSessions(this.host.facadeFor(this.id));
-		this.setStatus("idle");
+		// An adopted session may already be mid-turn when the host registers it.
+		this.setStatus(runtime.session.isIdle ? "idle" : "running");
 	}
 
 	fail(error: unknown): void {

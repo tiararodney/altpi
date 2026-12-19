@@ -6227,21 +6227,54 @@ export class InteractiveMode {
 	private showSessionSwitcher(): void {
 		this.showSelector((done) => {
 			const switcher = new SessionSwitcherComponent(
-				this.host.list(),
-				this.sessionManager.getSessionId(),
+				() => this.host.list(),
+				() => this.sessionManager.getSessionId(),
 				this.keybindings,
-				(sessionId) => {
-					done();
-					void this.switchToHostedId(sessionId);
-				},
-				() => {
-					done();
-					this.ui.requestRender();
+				{
+					onSelect: (sessionId) => {
+						done();
+						void this.switchToHostedId(sessionId);
+					},
+					onCancel: () => {
+						done();
+						this.ui.requestRender();
+					},
+					onClose: (sessionId) => {
+						void this.closeHostedFromSwitcher(sessionId);
+					},
+					onRename: (sessionId) => {
+						done();
+						void this.renameHostedFromSwitcher(sessionId);
+					},
+					onAbort: (sessionId) => {
+						void this.host.get(sessionId)?.abort();
+					},
 				},
 				() => this.ui.requestRender(),
 			);
 			return { component: switcher, focus: switcher };
 		});
+	}
+
+	/** Close a session from the switcher; the session file stays. The current one cannot close here. */
+	private async closeHostedFromSwitcher(sessionId: string): Promise<void> {
+		if (sessionId === this.sessionManager.getSessionId()) {
+			this.showStatus("Switch to another session before closing this one");
+			return;
+		}
+		await this.host.close(sessionId);
+		this.ui.requestRender();
+	}
+
+	/** Rename a hosted session through an input dialog, then reopen the switcher. */
+	private async renameHostedFromSwitcher(sessionId: string): Promise<void> {
+		const entry = this.host.get(sessionId);
+		if (!entry) return;
+		const name = await this.showExtensionInput("Rename session", entry.info().name);
+		if (name?.trim()) {
+			entry.runtime.session.sessionManager.appendSessionInfo(name);
+		}
+		this.showSessionSwitcher();
 	}
 
 	/** Switch to the next or previous hosted session, wrapping around. */
@@ -6280,6 +6313,11 @@ export class InteractiveMode {
 		reason: "new" | "resume",
 		targetSessionFile: string | undefined,
 	): Promise<boolean> {
+		// A dialog of the leaving session is modal and cannot move between views yet; answer it first.
+		if (this.extensionDialogs.length > 0) {
+			this.showStatus("Answer the open dialog before switching sessions");
+			return false;
+		}
 		const leaving = this.session;
 		if (!leaving.extensionRunner.hasHandlers("session_before_switch")) return true;
 		const result = await leaving.extensionRunner.emit({ type: "session_before_switch", reason, targetSessionFile });
@@ -6377,6 +6415,11 @@ export class InteractiveMode {
 		const sourceFile = this.session.sessionFile;
 		if (!sourceFile || !this.sessionManager.isPersisted()) {
 			return this.runtimeHost.fork(entryId, options);
+		}
+		// A dialog of the leaving session is modal and cannot move between views yet; answer it first.
+		if (this.extensionDialogs.length > 0) {
+			this.showStatus("Answer the open dialog before switching sessions");
+			return { cancelled: true };
 		}
 		const leaving = this.session;
 		if (leaving.extensionRunner.hasHandlers("session_before_fork")) {

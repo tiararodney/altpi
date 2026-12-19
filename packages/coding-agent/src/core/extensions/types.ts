@@ -69,6 +69,7 @@ import type { CustomMessage } from "../messages.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import type { ProviderModelConfig } from "../provider-composer.ts";
+import type { SessionHostFacade } from "../session-host.ts";
 import type {
 	BranchSummaryEntry,
 	CompactionEntry,
@@ -364,6 +365,11 @@ export interface ExtensionContext {
 	cwd: string;
 	/** Session manager (read-only) */
 	sessionManager: ReadonlySessionManager;
+	/**
+	 * Spawn, drive, and observe the process's other sessions. Set when a `SessionHost` owns this
+	 * session; `create()` attributes new sessions to this one as their owner.
+	 */
+	sessions?: SessionHostFacade;
 	/** Model registry for API key resolution */
 	modelRegistry: ModelRegistry;
 	/** Current model (may be undefined) */

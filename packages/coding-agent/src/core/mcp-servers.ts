@@ -7,7 +7,7 @@
  * pi-mcp's shared `mcpServers` fields and pi's own), as validated here.
  */
 
-import { validateMcpServerConfig as validateMcpServerFields } from "@earendil-works/pi-mcp";
+import { isMcpServerOverride, validateMcpServerConfig as validateMcpServerFields } from "@earendil-works/pi-mcp";
 import type { McpHttpServerEntry, McpStdioServerEntry } from "./mcp-config-schema.ts";
 
 export type { McpOAuthConfig } from "./mcp-config-schema.ts";
@@ -129,6 +129,29 @@ export function getMcpToolExposure(config: McpServerConfig, toolName: string): M
 		if (pattern.includes("*") && toolPatternRegExp(pattern).test(toolName)) return exposure;
 	}
 	return config.exposure ?? "codemode";
+}
+
+/** Settings `/mcp` changes. `enabled: true` and `exposure: "codemode"` are the defaults and remove the key. */
+export interface McpServerConfigPatch {
+	enabled?: boolean;
+	exposure?: McpExposure;
+}
+
+/**
+ * Apply a settings patch to one raw `mcpServers` entry in place. An override-only entry (no
+ * `command`, `url`, or `type`) keeps default values because it replaces the entry below it, so a
+ * default sets the key explicitly instead of removing it.
+ */
+export function applyMcpServerConfigPatch(server: Record<string, unknown>, patch: McpServerConfigPatch): void {
+	const keepDefaults = isMcpServerOverride(server);
+	if (patch.enabled !== undefined) {
+		if (patch.enabled && !keepDefaults) delete server.enabled;
+		else server.enabled = patch.enabled;
+	}
+	if (patch.exposure !== undefined) {
+		if (patch.exposure === "codemode" && !keepDefaults) delete server.exposure;
+		else server.exposure = patch.exposure;
+	}
 }
 
 /** Checks `exposure` and `toolExposure`, after aliases were resolved. Returns an error message. */

@@ -94,4 +94,15 @@ export {
 	type TurnStartEvent,
 	type WorkingIndicatorOptions,
 } from "./extensions/index.ts";
+export {
+	type AttentionReason,
+	type HostEvent,
+	type HostedSession,
+	type HostedSessionInfo,
+	type HostedSessionStatus,
+	type OpenOptions,
+	SessionHost,
+	type SessionHostOptions,
+	type SpawnOptions,
+} from "./session-host.ts";
 export { createSyntheticSourceInfo } from "./source-info.ts";

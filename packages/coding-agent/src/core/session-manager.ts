@@ -263,6 +263,8 @@ export type ReadonlySessionManager = Pick<
 	| "buildSessionProjection"
 	| "getHeader"
 	| "getSessionConfig"
+	// The one write on the extension-facing surface: `/mcp` saves session-scope server settings here.
+	| "patchMcpServerConfig"
 	| "getEntries"
 	| "getTree"
 	| "getSessionName"

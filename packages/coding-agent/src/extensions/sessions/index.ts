@@ -7,8 +7,9 @@
 
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionToolContext } from "../../core/extensions/types.ts";
+import { createCustomMessage } from "../../core/messages.ts";
 import type { SessionConfig } from "../../core/session-config.ts";
-import type { HostedSessionInfo, SessionHostFacade } from "../../core/session-host.ts";
+import type { HostEvent, HostedSessionInfo, SessionHostFacade } from "../../core/session-host.ts";
 
 function requireSessions(ctx: ExtensionToolContext): SessionHostFacade {
 	if (!ctx.sessions) throw new Error("This session runs without a session host (single-session mode).");
@@ -39,7 +40,47 @@ function formatInfo(info: HostedSessionInfo): string {
 	return `${info.id} "${info.name ?? ""}" ${parts.join(" ")} cwd=${info.cwd}`;
 }
 
+function formatEvent(event: HostEvent): string {
+	if (event.kind === "status_changed") return `${event.sessionId} status ${event.from} -> ${event.to}`;
+	if (event.kind === "attention") return `${event.sessionId} attention ${event.reason}`;
+	return `${event.sessionId} ${event.event.type}`;
+}
+
 export default function sessionsExtension(pi: ExtensionAPI): void {
+	// Event ring for `sessions_wait`: a bounded log with absolute sequence numbers. Cursors are
+	// sequence numbers per calling session. The push (below) advances the owner's cursor past an
+	// injected event, so injection and sessions_wait never double-report it.
+	const events: Array<{ seq: number; event: HostEvent }> = [];
+	let eventSeq = 0;
+	const waitCursors = new Map<string, number>();
+
+	// The push: attention events of owned sessions become a custom message in this session's
+	// conversation, like any other message.
+	pi.on("session_start", (_event, ctx) => {
+		const sessions = ctx.sessions;
+		if (!sessions) return;
+		const selfId = ctx.sessionManager.getSessionId();
+		sessions.subscribe((event) => {
+			if (event.kind === "session_event") return;
+			const seq = ++eventSeq;
+			events.push({ seq, event });
+			if (events.length > 2048) events.shift();
+			if (event.kind !== "attention" || event.sessionId === selfId) return;
+			const info = sessions.get(event.sessionId);
+			if (info?.owner?.sessionId !== selfId) return;
+			if (sessions.configOf(event.sessionId)?.orchestrator?.notify === false) return;
+			waitCursors.set(selfId, seq);
+			pi.sendMessage(
+				createCustomMessage(
+					"sessions",
+					`${info.name ?? info.id.slice(0, 8)} (${info.status}): ${event.reason}`,
+					true,
+					{ sessionId: event.sessionId, reason: event.reason },
+					new Date().toISOString(),
+				),
+			);
+		});
+	});
 	pi.registerTool({
 		name: "sessions_list",
 		label: "List sessions",
@@ -110,16 +151,24 @@ export default function sessionsExtension(pi: ExtensionAPI): void {
 			sessionConfig: Type.Optional(
 				Type.Unknown({ description: "Session config block: mcpServers, extensions, options (tools, model, ...)" }),
 			),
+			notify: Type.Optional(
+				Type.Boolean({ description: "Send this session's attention events to you (default true)" }),
+			),
 		}),
 		exposure: "direct",
 		defaultActive: false,
 		execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
 			const sessions = requireSessions(ctx);
+			// Tool arguments are wire input; normalizeSessionConfig checks the block at the trust boundary.
+			const base = params.sessionConfig as SessionConfig | undefined;
+			const sessionConfig: SessionConfig | undefined =
+				params.notify === undefined
+					? base
+					: { ...base, orchestrator: { ...base?.orchestrator, notify: params.notify } };
 			const info = await sessions.acquire({
 				identity: params.identity,
 				cwd: params.cwd,
-				// Tool arguments are wire input; normalizeSessionConfig checks the block at the trust boundary.
-				sessionConfig: params.sessionConfig as SessionConfig | undefined,
+				sessionConfig,
 			});
 			if (params.prompt) await sessions.send(info.id, params.prompt);
 			return text(`Spawned ${formatInfo(info)}${params.prompt ? "\nStarted with the prompt." : ""}`);
@@ -172,6 +221,66 @@ export default function sessionsExtension(pi: ExtensionAPI): void {
 			requireOwned(ctx, sessions, params.sessionId);
 			await sessions.close(params.sessionId);
 			return text(`Closed ${params.sessionId}.`);
+		},
+	});
+
+	pi.registerTool({
+		name: "sessions_wait",
+		label: "Wait for session events",
+		description:
+			"Long-poll for status changes and attention events of the given sessions (default: all except this one) since the previous wait. Returns when something happens or the timeout expires. Attention events already pushed into your conversation are not returned again.",
+		parameters: Type.Object({
+			sessionIds: Type.Optional(
+				Type.Array(Type.String({ description: "Session ids to watch (default: all except this one)" })),
+			),
+			timeoutSeconds: Type.Optional(Type.Number({ description: "Timeout in seconds (default 30, max 300)" })),
+		}),
+		exposure: "direct",
+		defaultActive: false,
+		execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
+			const sessions = requireSessions(ctx);
+			const caller = ctx.sessionManager.getSessionId();
+			const from = waitCursors.get(caller) ?? eventSeq;
+			const timeoutMs = Math.min(Math.max(params.timeoutSeconds ?? 30, 1), 300) * 1000;
+			const matching = () =>
+				events.filter(
+					({ seq, event }) =>
+						seq > from &&
+						event.sessionId !== caller &&
+						(!params.sessionIds || params.sessionIds.includes(event.sessionId)),
+				);
+			let unsubscribe = (): void => {};
+			let timer: NodeJS.Timeout | undefined;
+			const hits = await new Promise<Array<{ seq: number; event: HostEvent }>>((resolve) => {
+				const cleanup = (): void => {
+					clearTimeout(timer);
+					unsubscribe();
+				};
+				const check = (): void => {
+					const found = matching();
+					if (found.length > 0) {
+						cleanup();
+						resolve(found);
+					}
+				};
+				timer = setTimeout(() => {
+					cleanup();
+					resolve(matching());
+				}, timeoutMs);
+				signal?.addEventListener(
+					"abort",
+					() => {
+						cleanup();
+						resolve(matching());
+					},
+					{ once: true },
+				);
+				unsubscribe = sessions.subscribe(check);
+				check();
+			});
+			if (hits.length > 0) waitCursors.set(caller, hits[hits.length - 1].seq);
+			if (hits.length === 0) return text("No events (timeout).");
+			return text(hits.map(({ event }) => formatEvent(event)).join("\n"));
 		},
 	});
 }

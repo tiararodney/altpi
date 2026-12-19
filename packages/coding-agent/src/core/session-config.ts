@@ -34,6 +34,22 @@ export interface SessionOptionsConfig {
 	noTools?: "all" | "builtin";
 }
 
+/** Orchestration policy: how this session spawns children, and who may drive this one. */
+export interface SessionOrchestratorConfig {
+	/** Send attention events of one's children to this session's conversation. Default: true. */
+	notify?: boolean;
+	/** Wake this session's model with a short prompt when a child needs attention. Default: false. */
+	autoWake?: boolean;
+	/** Spawn budget for this session's children. Default: 8. */
+	maxChildren?: number;
+	/** Session config template merged into every child spawn. */
+	spawnScope?: SessionConfig;
+	/** Whether children of this session may spawn sessions themselves. Default: false. */
+	childrenCanSpawn?: boolean;
+	/** Owner session ids allowed to drive this session besides its owner. */
+	allowDrive?: string[];
+}
+
 export interface SessionConfig {
 	/** Session-layer `mcpServers`, overriding user and project entries by name. */
 	mcpServers?: SessionMcpServers;
@@ -41,6 +57,7 @@ export interface SessionConfig {
 	autoEnableCodemode?: boolean;
 	extensions?: SessionExtensionsConfig;
 	options?: SessionOptionsConfig;
+	orchestrator?: SessionOrchestratorConfig;
 	/**
 	 * False until the user confirms the config of a session file that arrived from elsewhere
 	 * (`/import`); unconfirmed config is not applied. Absent counts as confirmed: locally created
@@ -105,6 +122,29 @@ export function normalizeSessionConfig(raw: unknown): SessionConfig | undefined 
 				delete options.noTools;
 			}
 			config.options = options;
+		}
+	}
+
+	if (config.orchestrator !== undefined) {
+		if (!isRecord(config.orchestrator)) {
+			delete config.orchestrator;
+		} else {
+			const orchestrator: Record<string, unknown> = { ...config.orchestrator };
+			for (const key of ["notify", "autoWake", "childrenCanSpawn"]) {
+				if (orchestrator[key] !== undefined && typeof orchestrator[key] !== "boolean") delete orchestrator[key];
+			}
+			if (orchestrator.maxChildren !== undefined && typeof orchestrator.maxChildren !== "number") {
+				delete orchestrator.maxChildren;
+			}
+			const allowDrive = coerceStringArray(orchestrator.allowDrive);
+			if (allowDrive === undefined) delete orchestrator.allowDrive;
+			else orchestrator.allowDrive = allowDrive;
+			if (orchestrator.spawnScope !== undefined) {
+				const scope = normalizeSessionConfig(orchestrator.spawnScope);
+				if (scope === undefined) delete orchestrator.spawnScope;
+				else orchestrator.spawnScope = scope;
+			}
+			config.orchestrator = orchestrator as SessionOrchestratorConfig;
 		}
 	}
 

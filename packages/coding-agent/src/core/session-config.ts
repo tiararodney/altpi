@@ -162,3 +162,12 @@ export function mergeSessionExtensionPaths(config: SessionConfig | undefined, pa
 	}
 	return { ...config, extensions: { ...config?.extensions, paths: merged } };
 }
+
+/**
+ * Mark a foreign session's config unconfirmed (`trusted: false`), so it is not applied until the user
+ * applies it with `/session-config`. A config that carries its own `trusted` value is returned as is.
+ */
+export function markSessionConfigUnconfirmed(config: SessionConfig | undefined): SessionConfig | undefined {
+	if (!config || config.trusted !== undefined) return config;
+	return { ...config, trusted: false };
+}

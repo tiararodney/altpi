@@ -11,6 +11,7 @@ import type {
 } from "./extensions/index.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
+import { markSessionConfigUnconfirmed } from "./session-config.ts";
 import { assertSessionCwdExists } from "./session-cwd.ts";
 import { SessionManager } from "./session-manager.ts";
 
@@ -434,6 +435,8 @@ export class AgentSessionRuntime {
 			if (!sourceAlreadyStored) rmSync(destinationPath, { force: true });
 			throw error;
 		}
+		// A file that arrived from elsewhere carries unconfirmed config (see `SessionConfig.trusted`).
+		sessionManager.setSessionConfig(markSessionConfigUnconfirmed(sessionManager.getSessionConfig()));
 		await this.teardownCurrent("resume", sessionManager.getSessionFile());
 		this.apply(
 			await this.createRuntime({

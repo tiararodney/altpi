@@ -22,6 +22,7 @@ Extensions, prompt templates, and skills can add commands. The command menu in P
 |---|---|
 | `/new` | Start a new session |
 | `/resume` | Resume another session |
+| `/sessions` | List and switch between running sessions |
 | `/name [name]` | Set the session display name, or show the current name when omitted |
 | `/session` | Show current session information and statistics |
 | `/session-config [apply]` | Show the session's configuration layer; apply a foreign session's unconfirmed configuration |

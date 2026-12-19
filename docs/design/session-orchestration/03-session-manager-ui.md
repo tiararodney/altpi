@@ -68,3 +68,29 @@ leaving a session no longer ends it. `/quit` follows the exit flow above.
 - Exit dialog: confirm shuts down all sessions and emits `session_shutdown` for each;
   cancel leaves everything running.
 - Keybindings resolve from `APP_KEYBINDINGS`, including user overrides.
+
+## Implementation notes (slice 3)
+
+As built, with the remaining gaps:
+
+- All four flows (`/new`, `/resume`, `/fork`, `/import`) switch through `SessionHost` and keep the
+  previous session running. `session_before_switch`/`session_before_fork` still veto; the leaving
+  session gets no `session_shutdown` (it keeps running). In-memory sessions (`--no-session`) keep
+  the replacement behavior for `/fork`: there is no file to extract a branch from.
+- Extension `ctx.switchSession` is keep-alive (it routes through `handleResumeSession`), while
+  `ctx.newSession` and `ctx.fork` keep the replacement contract (their `withSession`/stale-ctx
+  semantics assume replacement). Wrapper replacements re-register with `host.adopt`, which drops
+  the stale entry.
+- Background UI: prompts and notices of a session that is not on screen are deferred (their
+  promises wait) and flag `attention("prompt"/"notice")`; they run in order when the session
+  becomes active (`gated-ui-context.ts`). Open dialogs at switch time stay visible until answered,
+  and visual setters (widgets, footer, status) of background sessions still draw into the shared
+  TUI. Both are the remaining polish for this area.
+- `/sessions` (`app.session.switcher`, `alt+s`) lists hosted sessions with status, owner/identity
+  badges, and unread counts; Enter switches, Esc closes. `app.session.next`/`previous` (`alt+]`,
+  `alt+[`) cycle. Bracket-key parsing on real terminals is unverified. Planned for the switcher:
+  abort/close/rename actions.
+- The footer strip appears above the footer when more than one session is hosted; the `/resume`
+  picker and the switcher show owner (`↑name`) and identity badges.
+- Exit confirms when more than one session runs ("N sessions are still running") and shuts them
+  all down on confirm; signal quits shut down without prompting.

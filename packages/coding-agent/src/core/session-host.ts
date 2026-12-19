@@ -44,6 +44,8 @@ export interface HostedSessionInfo {
 	status: HostedSessionStatus;
 	/** The session that spawned this one. Absent means the user owns it. */
 	owner?: SessionOwner;
+	/** Stable identity of who this session is, e.g. `user:bob@host-a`. */
+	identity?: string;
 	orphaned: boolean;
 	unreadCount: number;
 }
@@ -69,6 +71,8 @@ export interface SpawnOptions {
 	sessionConfig?: SessionConfig;
 	parentSession?: string;
 	owner?: SessionOwner;
+	/** Stable identity of who the session is, e.g. `user:bob@host-a`. Unique per host process. */
+	identity?: string;
 	sessionId?: string;
 	model?: Model<any>;
 	thinkingLevel?: ThinkingLevel;
@@ -90,6 +94,8 @@ export interface OpenOptions {
 export interface SessionHostFacade {
 	/** Create a session owned by the bound session, and return its snapshot. */
 	create(options?: Omit<SpawnOptions, "owner">): Promise<HostedSessionInfo>;
+	/** The session of an identity (running, else its file, else a new one), owned by the bound session. */
+	acquire(options?: Omit<SpawnOptions, "owner">): Promise<HostedSessionInfo>;
 	send(sessionId: string, text: string, options?: PromptOptions): Promise<void>;
 	abort(sessionId: string): Promise<void>;
 	close(sessionId: string): Promise<void>;
@@ -109,6 +115,7 @@ export class SessionHost {
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
 	private readonly sessions = new Map<string, HostedSessionImpl>();
 	private readonly idsByFile = new Map<string, string>();
+	private readonly idsByIdentity = new Map<string, string>();
 	private readonly listeners = new Set<(event: HostEvent) => void>();
 	private activeId: string | undefined;
 
@@ -117,14 +124,20 @@ export class SessionHost {
 		this.createRuntime = options.createRuntime;
 	}
 
-	/** Create a new hosted session. The session file is written with its first conversation entry. */
+	/**
+	 * Create a new hosted session. The session file is written with its first conversation entry.
+	 * Throws when `options.identity` is already running or exists as a session file: identities are
+	 * unique, use `acquire()` for get-or-create.
+	 */
 	async create(options: SpawnOptions = {}): Promise<HostedSession> {
+		if (options.identity !== undefined) this.assertIdentityFree(options.identity, options);
 		const cwd = resolvePath(options.cwd ?? process.cwd());
 		const sessionManager = SessionManager.create(cwd, options.sessionDir, {
 			id: options.sessionId,
 			parentSession: options.parentSession,
 			config: options.sessionConfig,
 			owner: options.owner,
+			identity: options.identity,
 		});
 		return this.spawn(sessionManager, {
 			sessionStartEvent: { type: "session_start", reason: "new", previousSessionFile: options.parentSession },
@@ -153,6 +166,28 @@ export class SessionHost {
 		return this.spawn(sessionManager, { sessionStartEvent: { type: "session_start", reason: "resume" } });
 	}
 
+	/**
+	 * The session of an identity: the running one, else its session file, else a new session. This is
+	 * the "one session per user" primitive for deployments that key sessions by identity.
+	 */
+	async acquire(options: SpawnOptions = {}): Promise<HostedSession> {
+		const identity = options.identity;
+		if (identity !== undefined) {
+			const running = this.findByIdentity(identity);
+			if (running) return running;
+			const cwd = resolvePath(options.cwd ?? process.cwd());
+			const file = SessionManager.findByIdentity(cwd, identity, options.sessionDir);
+			if (file) return this.open(file, { sessionDir: options.sessionDir });
+		}
+		return this.create(options);
+	}
+
+	/** The running session with this identity, if any. */
+	findByIdentity(identity: string): HostedSession | undefined {
+		const id = this.idsByIdentity.get(identity);
+		return id ? this.sessions.get(id) : undefined;
+	}
+
 	/** Close one session with the normal teardown. Its children keep running, flagged `orphaned`. */
 	async close(id: string): Promise<void> {
 		const entry = this.sessions.get(id);
@@ -160,6 +195,8 @@ export class SessionHost {
 		this.sessions.delete(id);
 		const file = entry.info().sessionFile;
 		if (file && this.idsByFile.get(getResourcePathKey(file)) === id) this.idsByFile.delete(getResourcePathKey(file));
+		const identity = entry.info().identity;
+		if (identity && this.idsByIdentity.get(identity) === id) this.idsByIdentity.delete(identity);
 		if (this.activeId === id) this.activeId = undefined;
 		await entry.dispose();
 		for (const other of this.sessions.values()) {
@@ -206,14 +243,14 @@ export class SessionHost {
 	 * sessions to it as their owner.
 	 */
 	facadeFor(sessionId: string): SessionHostFacade {
+		const owner = (): SessionOwner => ({
+			kind: "session",
+			sessionId,
+			name: this.sessions.get(sessionId)?.info().name,
+		});
 		return {
-			create: async (options = {}) => {
-				const session = await this.create({
-					...options,
-					owner: { kind: "session", sessionId, name: this.sessions.get(sessionId)?.info().name },
-				});
-				return session.info();
-			},
+			create: async (options = {}) => (await this.create({ ...options, owner: owner() })).info(),
+			acquire: async (options = {}) => (await this.acquire({ ...options, owner: owner() })).info(),
 			send: (id, text, options) => this.mustGet(id).prompt(text, options),
 			abort: (id) => this.mustGet(id).abort(),
 			close: (id) => this.close(id),
@@ -229,6 +266,20 @@ export class SessionHost {
 		return entry;
 	}
 
+	private assertIdentityFree(identity: string, options: { cwd?: string; sessionDir?: string }): void {
+		if (this.idsByIdentity.has(identity)) {
+			throw new Error(`A session with identity "${identity}" is already running; use acquire().`);
+		}
+		const file = SessionManager.findByIdentity(
+			resolvePath(options.cwd ?? process.cwd()),
+			identity,
+			options.sessionDir,
+		);
+		if (file) {
+			throw new Error(`A session with identity "${identity}" already exists at ${file}; use acquire().`);
+		}
+	}
+
 	emit(event: HostEvent): void {
 		for (const listener of this.listeners) listener(event);
 	}
@@ -240,6 +291,8 @@ export class SessionHost {
 		const id = sessionManager.getSessionId();
 		const entry = new HostedSessionImpl(this, id, sessionManager);
 		this.sessions.set(id, entry);
+		const identity = sessionManager.getHeader()?.identity;
+		if (identity) this.idsByIdentity.set(identity, id);
 		const file = sessionManager.getSessionFile();
 		if (file) this.idsByFile.set(getResourcePathKey(file), id);
 		try {
@@ -289,6 +342,7 @@ class HostedSessionImpl implements HostedSession {
 			name: this.sessionManager.getSessionName(),
 			status: this._status,
 			owner: this.sessionManager.getHeader()?.owner,
+			identity: this.sessionManager.getHeader()?.identity,
 			orphaned: this._orphaned,
 			unreadCount: this._unread,
 		};

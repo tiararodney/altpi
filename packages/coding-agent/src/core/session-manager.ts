@@ -61,6 +61,11 @@ export interface SessionHeader {
 	config?: SessionConfig;
 	/** The session that spawned this one. Absent means the user owns it. */
 	owner?: SessionOwner;
+	/**
+	 * Stable identity of who this session is, e.g. `user:bob@host-a`, unique among the sessions of a
+	 * deployment. Not copied by fork or clone: a copy is not the same person.
+	 */
+	identity?: string;
 }
 
 export interface NewSessionOptions {
@@ -70,6 +75,8 @@ export interface NewSessionOptions {
 	config?: SessionConfig;
 	/** Seeds the header's `owner`. */
 	owner?: SessionOwner;
+	/** Seeds the header's `identity`. */
+	identity?: string;
 }
 
 export interface SessionEntryBase {
@@ -255,6 +262,8 @@ export interface SessionInfo {
 	parentSessionPath?: string;
 	/** The session that spawned this one. Absent means the user owns it. */
 	owner?: SessionOwner;
+	/** Stable identity of who this session is, e.g. `user:bob@host-a`. */
+	identity?: string;
 	created: Date;
 	modified: Date;
 	messageCount: number;
@@ -893,6 +902,7 @@ async function buildSessionInfo(
 		const cwd = typeof header.cwd === "string" ? header.cwd : "";
 		const parentSessionPath = header.parentSession;
 		const owner = header.owner;
+		const identity = header.identity;
 		const headerTime = typeof header.timestamp === "string" ? new Date(header.timestamp).getTime() : NaN;
 		const modified =
 			typeof lastActivityTime === "number" && lastActivityTime > 0
@@ -908,6 +918,7 @@ async function buildSessionInfo(
 			name,
 			parentSessionPath,
 			owner,
+			identity,
 			created: new Date(header.timestamp),
 			modified,
 			messageCount,
@@ -1118,6 +1129,7 @@ export class SessionManager {
 			parentSession: options?.parentSession,
 			config: options?.config,
 			owner: options?.owner,
+			identity: options?.identity,
 		};
 		this.fileEntries = [header];
 		this.byId.clear();
@@ -1998,6 +2010,30 @@ export class SessionManager {
 			// Exact session discovery is best-effort, matching list().
 		}
 		return undefined;
+	}
+
+	/**
+	 * Find the most recently modified session with an identity, without loading transcript bodies.
+	 * Copies are never candidates: fork and clone drop the identity.
+	 * @param cwd Working directory (used to compute the default session directory)
+	 * @param identity The header's `identity`
+	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
+	 */
+	static findByIdentity(cwd: string, identity: string, sessionDir?: string): string | undefined {
+		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+		let match: { path: string; mtime: number } | undefined;
+		try {
+			for (const file of readdirSync(dir)) {
+				if (!file.endsWith(".jsonl")) continue;
+				const path = join(dir, file);
+				if (readSessionHeaderForDiscovery(path)?.identity !== identity) continue;
+				const mtime = statSync(path).mtimeMs;
+				if (!match || mtime > match.mtime) match = { path, mtime };
+			}
+		} catch {
+			// Session discovery is best-effort, matching findById().
+		}
+		return match?.path;
 	}
 
 	/**

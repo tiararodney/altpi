@@ -25,12 +25,14 @@ As implemented in `core/session-host.ts`:
 
 ```ts
 class SessionHost {
-  create(options: SpawnOptions): Promise<HostedSession>;
+  create(options: SpawnOptions): Promise<HostedSession>;  // unique identity enforced
+  acquire(options: SpawnOptions): Promise<HostedSession>; // running, else its file, else new
   open(sessionPath: string, options?: OpenOptions): Promise<HostedSession>; // one runtime per file
   close(id: string): Promise<void>;     // normal teardown; owner close orphans children
   shutdown(): Promise<void>;
   list(): HostedSessionInfo[];
   get(id: string): HostedSession | undefined;
+  findByIdentity(identity: string): HostedSession | undefined;
   switchTo(id: string): void;           // foreground for the attached UI; counts as seeing output
   active(): HostedSession | undefined;
   subscribe(fn: (event: HostEvent) => void): () => void;
@@ -52,6 +54,7 @@ type AttentionReason = "settled" | "prompt" | "orphaned" | "failed";
 
 interface SessionHostFacade {           // ctx.sessions (optional on ExtensionContext)
   create(options?: Omit<SpawnOptions, "owner">): Promise<HostedSessionInfo>;  // owner = bound session
+  acquire(options?: Omit<SpawnOptions, "owner">): Promise<HostedSessionInfo>; // get-or-create by identity
   send(sessionId, text, options?): Promise<void>;
   abort(sessionId): Promise<void>;
   close(sessionId): Promise<void>;
@@ -67,7 +70,9 @@ nothing new is invented. Spawn options ride the runtime factory as per-call
 Config writes go through `runtime.session.sessionManager` (`setSessionConfig`,
 `patchMcpServerConfig`); the sketched `HostedSession.updateConfig` was dropped as
 redundant. `SessionHostFacade` has no `wait`: slice 4 builds its wait cursor on
-`subscribe`.
+`subscribe`. The header `identity` field and `acquire`/`findByIdentity` implement the
+"one session per user" deployment (see the README's deployment model); fork and clone
+drop the identity.
 
 ### Isolation and sharing
 

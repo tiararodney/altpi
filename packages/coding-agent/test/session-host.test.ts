@@ -234,6 +234,47 @@ describe("SessionHost", () => {
 		expect(forked.getHeader()?.owner).toEqual({ kind: "session", sessionId: "parent-1" });
 	});
 
+	it("acquire is get-or-create by identity, reopening the identity's file after close", async () => {
+		const { host, sessionDir } = await createHost();
+		const created = await host.acquire({ sessionDir, identity: "user:bob" });
+		expect(created.info().identity).toBe("user:bob");
+
+		const again = await host.acquire({ sessionDir, identity: "user:bob" });
+		expect(again.id).toBe(created.id);
+
+		await created.runtime.session.bindExtensions({});
+		await created.prompt("flush the session file");
+		const file = created.info().sessionFile;
+		await host.close(created.id);
+
+		const reopened = await host.acquire({ sessionDir, identity: "user:bob" });
+		expect(reopened.id).toBe(created.id);
+		expect(reopened.info().sessionFile).toBe(file);
+		expect(reopened.info().identity).toBe("user:bob");
+	});
+
+	it("create rejects a duplicate identity", async () => {
+		const { host, sessionDir } = await createHost();
+		const created = await host.acquire({ sessionDir, identity: "user:bob" });
+		await expect(host.create({ sessionDir, identity: "user:bob" })).rejects.toThrow("already running");
+
+		await created.runtime.session.bindExtensions({});
+		await created.prompt("flush the session file");
+		await host.close(created.id);
+		await expect(host.create({ sessionDir, identity: "user:bob" })).rejects.toThrow("already exists");
+	});
+
+	it("fork drops the identity: a copy is not the same person", async () => {
+		const { host, sessionDir, tempDir } = await createHost();
+		const session = await host.acquire({ sessionDir, identity: "user:bob" });
+		await session.runtime.session.bindExtensions({});
+		await session.prompt("flush the session file");
+		const file = session.info().sessionFile;
+
+		const forked = SessionManager.forkFrom(file as string, tempDir, join(tempDir, "forked"));
+		expect(forked.getHeader()?.identity).toBeUndefined();
+	});
+
 	it("exposes ctx.sessions, attributing spawned sessions to the bound session", async () => {
 		const { host, sessionDir } = await createHost();
 		const parent = await host.create({ sessionDir, sessionId: "parent" });
@@ -244,6 +285,10 @@ describe("SessionHost", () => {
 		const child = await facade.create({ sessionDir, sessionId: "child" });
 		expect(child.owner).toMatchObject({ kind: "session", sessionId: "parent" });
 
+		const acquired = await facade.acquire({ sessionDir, identity: "user:x" });
+		expect(acquired.owner).toMatchObject({ kind: "session", sessionId: "parent" });
+		expect((await facade.acquire({ sessionDir, identity: "user:x" })).id).toBe(acquired.id);
+
 		await facade.send(child.id, "do the work");
 		expect(host.get(child.id)?.info().status).toBe("attention");
 
@@ -252,7 +297,7 @@ describe("SessionHost", () => {
 				.list()
 				.map((info) => info.id)
 				.sort(),
-		).toEqual(["child", "parent"]);
+		).toEqual([acquired.id, "child", "parent"].sort());
 		expect(facade.get(child.id)?.id).toBe(child.id);
 		await facade.close(child.id);
 		expect(facade.get(child.id)).toBeUndefined();

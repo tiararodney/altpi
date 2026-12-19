@@ -32,8 +32,10 @@ on 2 (UI and tools are both clients of the host API).
 
 ## Branch and upstream sync strategy
 
-`origin` is upstream (earendil-works/pi), `fork` is ours. We must stay mergeable with
-upstream, so:
+`origin` is upstream (earendil-works/pi), `fork` is ours. We do not plan to merge our
+features upstream; the goal is only that the fork rebases onto upstream with minimal
+conflict. "Upstreamable shape" below means "rebases cleanly and reads like upstream",
+not "will be offered upstream". So:
 
 - One branch per slice, stacked as above. No feature work on `main`.
 - Keep changes additive: new files per concept, thin hooks into existing code. Upstream
@@ -44,8 +46,9 @@ upstream, so:
   release of ours. Conflicts should stay in the thin hooks.
 - Follow AGENTS.md: `npm run check` after code changes, `./test.sh` for the package
   suites, targeted vitest runs while developing.
-- Upstreamable pieces (session-config schema, host API) are written so they can be
-  offered upstream later; fork-specific pieces (orchestrator) stay cleanly separated.
+- Core-shaped pieces (session-config schema, host API) follow upstream's naming and
+  layering so a rebase needs no rework; fork-only features (orchestrator) live in
+  separate files a rebase never touches.
 
 ## Vocabulary
 

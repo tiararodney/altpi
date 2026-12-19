@@ -103,6 +103,8 @@ export interface SessionHostFacade {
 	close(sessionId: string): Promise<void>;
 	list(): HostedSessionInfo[];
 	get(sessionId: string): HostedSessionInfo | undefined;
+	/** The session's config layer (normalized), for policy checks like `config.orchestrator`. */
+	configOf(sessionId: string): SessionConfig | undefined;
 	/** Transcript tail as plain `role: text` lines, newest last. */
 	read(sessionId: string, limit?: number): string[];
 	subscribe(listener: (event: HostEvent) => void): () => void;
@@ -292,6 +294,7 @@ export class SessionHost {
 			close: (id) => this.close(id),
 			list: () => this.list(),
 			get: (id) => this.get(id)?.info(),
+			configOf: (id) => this.mustGet(id).runtime.session.sessionManager.getSessionConfig(),
 			read: (id, limit) => this.mustGet(id).read(limit),
 			subscribe: (listener) => this.subscribe(listener),
 		};

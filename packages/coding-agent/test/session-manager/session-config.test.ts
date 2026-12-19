@@ -150,6 +150,27 @@ describe("normalizeSessionConfig", () => {
 		});
 	});
 
+	it("coerces the orchestrator policy block and keeps its spawn scope", () => {
+		expect(
+			normalizeSessionConfig({
+				orchestrator: {
+					notify: true,
+					maxChildren: 4,
+					allowDrive: ["a", 2],
+					childrenCanSpawn: "yes",
+					spawnScope: { options: { tools: ["read"] }, junk: 1 },
+				},
+			}),
+		).toEqual({
+			orchestrator: {
+				notify: true,
+				maxChildren: 4,
+				allowDrive: ["a"],
+				spawnScope: { options: { tools: ["read"] }, junk: 1 },
+			},
+		});
+	});
+
 	it("keeps unknown fields for round-tripping", () => {
 		const raw = { future: { anything: 1 }, options: { model: "test/model" } };
 		expect(normalizeSessionConfig(raw)).toEqual(raw);

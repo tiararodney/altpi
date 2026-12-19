@@ -3532,6 +3532,15 @@ export class AgentSession {
 	}
 
 	async bindExtensions(bindings: ExtensionBindings): Promise<void> {
+		this.storeExtensionBindings(bindings);
+		this._extensionsBound = true;
+		this._applyExtensionBindings(this._extensionRunner);
+		await this._extensionRunner.emit(this._sessionStartEvent);
+		this._extensionRunner.reportUnhandledMcpServers();
+		await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
+	}
+
+	private storeExtensionBindings(bindings: ExtensionBindings): void {
 		if (bindings.uiContext !== undefined) {
 			this._extensionUIContext = bindings.uiContext;
 		}
@@ -3550,17 +3559,26 @@ export class AgentSession {
 		if (bindings.onError !== undefined) {
 			this._extensionErrorListener = bindings.onError;
 		}
-
-		this._extensionsBound = true;
-		this._applyExtensionBindings(this._extensionRunner);
-		await this._extensionRunner.emit(this._sessionStartEvent);
-		this._extensionRunner.reportUnhandledMcpServers();
-		await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
 	}
 
 	/** Bind the session host facade that extension contexts see as `ctx.sessions`. */
 	bindSessions(sessions: SessionHostFacade | undefined): void {
 		this._extensionRunner.setSessionsFacade(sessions);
+	}
+
+	/** Whether `bindExtensions()` already initialized this session's extensions. */
+	get hasBoundExtensions(): boolean {
+		return this._extensionsBound;
+	}
+
+	/**
+	 * Apply new extension bindings without re-initializing: no `session_start` is emitted. Use for
+	 * binding changes on a session that is already running, like the UI context when the TUI switches
+	 * between hosted sessions. First-time binding is `bindExtensions()`.
+	 */
+	updateExtensionBindings(bindings: ExtensionBindings): void {
+		this.storeExtensionBindings(bindings);
+		this._applyExtensionBindings(this._extensionRunner);
 	}
 
 	private async extendResourcesFromExtensions(reason: "startup" | "reload"): Promise<void> {

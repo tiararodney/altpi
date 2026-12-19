@@ -27,6 +27,11 @@
  *
  * The top-level `autoEnableCodemode` (default true) activates the codemode tool when a server
  * with `codemode` exposure connects. A project value overrides the global one.
+ *
+ * The session's `config` block (the session header, see `SessionConfig`) is the third layer: it
+ * merges after the project file with the same rules, marks its entries `scope: "session"`, and is
+ * not applied while its `trusted` flag is `false` (foreign session files awaiting confirmation).
+ * Session entries cannot use `auth`, like project entries.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -39,6 +44,7 @@ import {
 	type McpServerConfigPatch,
 	validateMcpServerConfig,
 } from "../../core/mcp-servers.ts";
+import type { SessionConfig } from "../../core/session-config.ts";
 import { stripBom } from "../../utils/text.ts";
 
 export type {
@@ -58,10 +64,11 @@ export interface McpServerEntry {
 	source: string;
 	/**
 	 * The global or the project `mcp.json`, or `extension` for servers registered with
-	 * `pi.registerMcpServer()`. Changes to extension servers are not saved.
+	 * `pi.registerMcpServer()`. `session` marks entries the session config defines or overrides, whose
+	 * changes save to the session config. Changes to extension servers are not saved.
 	 */
-	scope?: "global" | "project" | "extension";
-	/** Project `mcp.json` with an override of this global server's `enabled`, `exposure`, or `toolExposure`. */
+	scope?: "global" | "project" | "session" | "extension";
+	/** A project `mcp.json` or the session config overriding this server's `enabled`, `exposure`, or `toolExposure`. */
 	override?: string;
 }
 
@@ -88,7 +95,7 @@ interface McpConfigState {
 }
 
 function readConfigFile(path: string, scope: "global" | "project", state: McpConfigState): void {
-	const { servers, errors } = state;
+	const { errors } = state;
 	if (!existsSync(path)) return;
 	let parsed: unknown;
 	try {
@@ -97,55 +104,93 @@ function readConfigFile(path: string, scope: "global" | "project", state: McpCon
 		errors.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
 		return;
 	}
+	applyConfigBlock(parsed, path, scope, state);
+}
+
+/**
+ * Apply one config block to `state`: its `mcpServers` entries by the layer's rules and its
+ * `autoEnableCodemode`. Entries replace lower-layer entries with the same name; an entry without
+ * `command`, `url`, or `type` overrides only `enabled`, `exposure`, and `toolExposure` of the entry
+ * below it.
+ */
+function applyConfigBlock(
+	parsed: unknown,
+	source: string,
+	scope: "global" | "project" | "session",
+	state: McpConfigState,
+): void {
+	const { servers, errors } = state;
 	if (!isRecord(parsed) || (parsed.mcpServers !== undefined && !isRecord(parsed.mcpServers))) {
-		errors.push(`${path}: expected an object with an "mcpServers" object`);
+		errors.push(`${source}: expected an object with an "mcpServers" object`);
 		return;
 	}
 	if (typeof parsed.autoEnableCodemode === "boolean") state.autoEnableCodemode = parsed.autoEnableCodemode;
-	else if (parsed.autoEnableCodemode !== undefined) errors.push(`${path}: autoEnableCodemode must be a boolean`);
+	else if (parsed.autoEnableCodemode !== undefined) errors.push(`${source}: autoEnableCodemode must be a boolean`);
 	for (const [name, value] of Object.entries(parsed.mcpServers ?? {})) {
-		if (scope === "project" && isRecord(value) && isMcpServerOverride(value)) {
+		if (scope !== "global" && isRecord(value) && isMcpServerOverride(value)) {
 			const base = servers.get(name);
 			const extra = Object.keys(value).filter((key) => !OVERRIDE_KEYS.includes(key));
 			if (!base) {
-				errors.push(`${path}: server "${name}" needs "command" or "url", or a global server to override`);
+				errors.push(
+					scope === "project"
+						? `${source}: server "${name}" needs "command" or "url", or a global server to override`
+						: `${source}: server "${name}" needs "command" or "url", or a user or project server to override`,
+				);
 			} else if (extra.length > 0) {
-				errors.push(`${path}: server "${name}": an override can only set ${OVERRIDE_KEYS.join(", ")}`);
+				errors.push(`${source}: server "${name}": an override can only set ${OVERRIDE_KEYS.join(", ")}`);
 			} else {
 				const config = validateMcpServerConfig(name, { ...base.config, ...value });
-				if (typeof config === "string") errors.push(`${path}: ${config}`);
-				else servers.set(name, { ...base, config, override: path });
+				if (typeof config === "string") errors.push(`${source}: ${config}`);
+				else {
+					const merged = { ...base, config, override: source };
+					// A session override saves to the session config, not to the file below it.
+					if (scope === "session") merged.scope = "session";
+					servers.set(name, merged);
+				}
 			}
 			continue;
 		}
 		const config = validateMcpServerConfig(name, value);
 		if (typeof config === "string") {
-			errors.push(`${path}: ${config}`);
+			errors.push(`${source}: ${config}`);
 			continue;
 		}
 		// Names that differ only in `-` and `_` would share a namespace.
 		const clash = [...servers.keys()].find((other) => other !== name && mcpNamespace(other) === mcpNamespace(name));
 		if (clash) {
-			errors.push(`${path}: server "${name}" conflicts with "${clash}"`);
+			errors.push(`${source}: server "${name}" conflicts with "${clash}"`);
 			continue;
 		}
-		if (scope === "project" && "url" in config && config.auth) {
-			errors.push(`${path}: server "${name}": auth is only allowed in the global mcp.json`);
+		if (scope !== "global" && "url" in config && config.auth) {
+			errors.push(`${source}: server "${name}": auth is only allowed in the global mcp.json`);
 			continue;
 		}
-		servers.set(name, { name, config, source: path, scope });
+		servers.set(name, { name, config, source, scope });
 	}
 }
 
 /**
- * Load global and (when trusted) project MCP configuration. Disabled servers are included with
- * `enabled: false`, so they can be enabled again.
+ * Load global, (when trusted) project, and session MCP configuration. Disabled servers are included
+ * with `enabled: false`, so they can be enabled again. The session layer is ignored while its
+ * `trusted` flag is `false`.
  */
-export function loadMcpConfig(options: { agentDir: string; cwd: string; projectTrusted: boolean }): LoadedMcpConfig {
+export function loadMcpConfig(options: {
+	agentDir: string;
+	cwd: string;
+	projectTrusted: boolean;
+	/** The session config layer: the session header's `config` block. */
+	sessionConfig?: SessionConfig;
+	/** The session file, shown as the source of session-layer entries. */
+	sessionFile?: string;
+}): LoadedMcpConfig {
 	const state: McpConfigState = { servers: new Map(), errors: [] };
 	readConfigFile(join(options.agentDir, "mcp.json"), "global", state);
 	const projectConfig = options.projectTrusted ? join(options.cwd, CONFIG_DIR_NAME, "mcp.json") : undefined;
 	if (projectConfig) readConfigFile(projectConfig, "project", state);
+	const sessionConfig = options.sessionConfig;
+	if (sessionConfig && sessionConfig.trusted !== false) {
+		applyConfigBlock(sessionConfig, options.sessionFile ?? "session config", "session", state);
+	}
 	return {
 		servers: [...state.servers.values()],
 		...(state.autoEnableCodemode === undefined ? {} : { autoEnableCodemode: state.autoEnableCodemode }),

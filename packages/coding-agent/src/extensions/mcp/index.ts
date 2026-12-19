@@ -1439,7 +1439,13 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 }
 
 function defaultLoadConfig(ctx: ExtensionContext): LoadedMcpConfig {
-	return loadMcpConfig({ agentDir: getAgentDir(), cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
+	return loadMcpConfig({
+		agentDir: getAgentDir(),
+		cwd: ctx.cwd,
+		projectTrusted: ctx.isProjectTrusted(),
+		sessionConfig: ctx.sessionManager.getSessionConfig(),
+		sessionFile: ctx.sessionManager.getSessionFile(),
+	});
 }
 
 export default createMcpExtension();

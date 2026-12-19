@@ -8,7 +8,7 @@
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionToolContext } from "../../core/extensions/types.ts";
 import { createCustomMessage } from "../../core/messages.ts";
-import type { SessionConfig } from "../../core/session-config.ts";
+import { mergeSessionConfigs, type SessionConfig } from "../../core/session-config.ts";
 import type { HostEvent, HostedSessionInfo, SessionHostFacade } from "../../core/session-host.ts";
 
 function requireSessions(ctx: ExtensionToolContext): SessionHostFacade {
@@ -16,15 +16,14 @@ function requireSessions(ctx: ExtensionToolContext): SessionHostFacade {
 	return ctx.sessions;
 }
 
-/** A session may drive the sessions it owns; other sessions wait for the policy layer. */
+/** A session may drive the sessions it owns; `allowDrive` on the target widens that. */
 function requireOwned(ctx: ExtensionToolContext, sessions: SessionHostFacade, sessionId: string): HostedSessionInfo {
 	const info = sessions.get(sessionId);
 	if (!info) throw new Error(`No session "${sessionId}".`);
 	const self = ctx.sessionManager.getSessionId();
-	if (info.owner?.sessionId !== self) {
-		throw new Error(`Session "${sessionId}" is not owned by this session.`);
-	}
-	return info;
+	if (info.owner?.sessionId === self) return info;
+	if (sessions.configOf(sessionId)?.orchestrator?.allowDrive?.includes(self)) return info;
+	throw new Error(`Session "${sessionId}" is not owned by this session.`);
 }
 
 function text(value: string): AgentToolResult {
@@ -70,6 +69,9 @@ export default function sessionsExtension(pi: ExtensionAPI): void {
 			if (info?.owner?.sessionId !== selfId) return;
 			if (sessions.configOf(event.sessionId)?.orchestrator?.notify === false) return;
 			waitCursors.set(selfId, seq);
+			// `autoWake` turns the notification into the wake: while this session is idle, the pushed
+			// message starts a turn so the model sees it without polling.
+			const autoWake = ctx.sessionManager.getSessionConfig()?.orchestrator?.autoWake === true;
 			pi.sendMessage(
 				createCustomMessage(
 					"sessions",
@@ -78,6 +80,7 @@ export default function sessionsExtension(pi: ExtensionAPI): void {
 					{ sessionId: event.sessionId, reason: event.reason },
 					new Date().toISOString(),
 				),
+				{ triggerTurn: autoWake && ctx.isIdle() },
 			);
 		});
 	});
@@ -159,16 +162,30 @@ export default function sessionsExtension(pi: ExtensionAPI): void {
 		defaultActive: false,
 		execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
 			const sessions = requireSessions(ctx);
+			const selfId = ctx.sessionManager.getSessionId();
+			const policy = ctx.sessionManager.getSessionConfig()?.orchestrator;
+			// A child may spawn only when its owner's policy grants it.
+			const parentId = ctx.sessionManager.getHeader()?.owner?.sessionId;
+			if (parentId !== undefined && sessions.configOf(parentId)?.orchestrator?.childrenCanSpawn !== true) {
+				throw new Error("This session may not spawn sessions; its owner's childrenCanSpawn is off.");
+			}
+			const children = sessions.list().filter((info) => info.owner?.sessionId === selfId).length;
+			const maxChildren = policy?.maxChildren ?? 8;
+			if (children >= maxChildren) {
+				throw new Error(
+					`Spawn budget reached (${children}/${maxChildren}). Close a session or raise config.orchestrator.maxChildren.`,
+				);
+			}
 			// Tool arguments are wire input; normalizeSessionConfig checks the block at the trust boundary.
 			const base = params.sessionConfig as SessionConfig | undefined;
-			const sessionConfig: SessionConfig | undefined =
+			const withNotify: SessionConfig | undefined =
 				params.notify === undefined
 					? base
 					: { ...base, orchestrator: { ...base?.orchestrator, notify: params.notify } };
 			const info = await sessions.acquire({
 				identity: params.identity,
 				cwd: params.cwd,
-				sessionConfig,
+				sessionConfig: mergeSessionConfigs(policy?.spawnScope, withNotify),
 			});
 			if (params.prompt) await sessions.send(info.id, params.prompt);
 			return text(`Spawned ${formatInfo(info)}${params.prompt ? "\nStarted with the prompt." : ""}`);

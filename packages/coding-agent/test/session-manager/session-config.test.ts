@@ -6,6 +6,7 @@ import {
 	getApplicableSessionOptions,
 	markSessionConfigUnconfirmed,
 	mergeMcpConfigFile,
+	mergeSessionConfigs,
 	mergeSessionExtensionPaths,
 	normalizeSessionConfig,
 	patchSessionMcpServerConfig,
@@ -349,6 +350,28 @@ describe("merge helpers for session config", () => {
 		expect(markSessionConfigUnconfirmed(confirmed)).toBe(confirmed);
 		const unconfirmed = { mcpServers: {}, trusted: false };
 		expect(markSessionConfigUnconfirmed(unconfirmed)).toBe(unconfirmed);
+	});
+
+	it("mergeSessionConfigs layers a spawn scope under the spawn's config", () => {
+		const base: SessionConfig = {
+			mcpServers: { a: { command: "x" }, b: { command: "y" } },
+			extensions: { paths: ["./scope.ts"], disabled: ["codemode"] },
+			options: { tools: ["read"], model: "p/base" },
+			orchestrator: { maxChildren: 2 },
+		};
+		const overlay: SessionConfig = {
+			mcpServers: { b: { url: "https://b" } },
+			extensions: { paths: ["./own.ts"] },
+			options: { tools: ["bash"] },
+		};
+		expect(mergeSessionConfigs(base, overlay)).toEqual({
+			mcpServers: { a: { command: "x" }, b: { url: "https://b" } },
+			extensions: { paths: ["./scope.ts", "./own.ts"], disabled: ["codemode"] },
+			options: { tools: ["bash"], model: "p/base" },
+			orchestrator: { maxChildren: 2 },
+		});
+		expect(mergeSessionConfigs(undefined, overlay)).toBe(overlay);
+		expect(mergeSessionConfigs(base, undefined)).toBe(base);
 	});
 
 	it("getApplicableSessionOptions skips unconfirmed configs", () => {

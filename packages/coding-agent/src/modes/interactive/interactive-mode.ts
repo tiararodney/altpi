@@ -192,6 +192,7 @@ import { piLogoLines, piWordmark, supportsPiLogo } from "./components/pi-logo.ts
 import { createLoginMenuSelector } from "./components/radius-login-selector.ts";
 import { ScopedModelsSelectorComponent } from "./components/scoped-models-selector.ts";
 import { SessionSelectorComponent } from "./components/session-selector.ts";
+import { SessionStripComponent } from "./components/session-strip.ts";
 import { SessionSwitcherComponent } from "./components/session-switcher.ts";
 import { SettingsSelectorComponent } from "./components/settings-selector.ts";
 import { SkillInvocationMessageComponent } from "./components/skill-invocation-message.ts";
@@ -606,6 +607,7 @@ export class InteractiveMode {
 	private host: SessionHost;
 	/** UI calls of sessions that are not on screen, run when their session becomes active. */
 	private deferredExtensionUI: DeferredExtensionUICall[] = [];
+	private sessionStrip: SessionStripComponent;
 	private renderer: TuiMainScreen | TuiAltScreen;
 	private ui: TUI;
 	private mainScreenRenderState: TuiMainScreenRenderState | undefined;
@@ -829,8 +831,15 @@ export class InteractiveMode {
 		this.footerDataProvider = new FooterDataProvider(this.sessionManager.getCwd());
 		this.footer = new FooterComponent(this.session, this.footerDataProvider);
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
+		this.sessionStrip = new SessionStripComponent(
+			() => this.host.list(),
+			() => this.sessionManager.getSessionId(),
+		);
 		this.footerContainer = new Container();
+		this.footerContainer.addChild(this.sessionStrip);
 		this.footerContainer.addChild(this.footer);
+		// Background sessions update the strip and their attention marks while the user works here.
+		this.host.subscribe(() => this.ui.requestRender());
 
 		// Load hide thinking block setting
 		this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
@@ -4694,6 +4703,19 @@ export class InteractiveMode {
 
 	private async shutdown(options?: { fromSignal?: boolean }): Promise<void> {
 		if (this.isShuttingDown) return;
+		// Interactive quits confirm while other sessions are still running: exiting shuts them all
+		// down. Signal quits cannot prompt and shut down immediately.
+		if (!options?.fromSignal) {
+			const running = this.host.list();
+			if (running.length > 1) {
+				const names = running.map((session) => `  ${session.name ?? session.id.slice(0, 8)}`).join("\n");
+				const confirmed = await this.showExtensionConfirm(
+					"Quit pi",
+					`${running.length} sessions are still running and will be shut down:\n${names}`,
+				);
+				if (!confirmed) return;
+			}
+		}
 		this.isShuttingDown = true;
 		// Keep signal handlers registered until terminal cleanup has completed.
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
@@ -4707,7 +4729,7 @@ export class InteractiveMode {
 			// terminal. If the terminal is gone, dispose() still runs to the end:
 			// the stream error handler only bounds the remaining shutdown with
 			// handleTerminalLost's timeout, and the restore writes fail harmlessly.
-			await this.runtimeHost.dispose();
+			await this.host.shutdown();
 			this.themeController.disableAutoSync();
 			await this.ui.terminal.drainInput(1000);
 			this.stop();
@@ -4727,7 +4749,7 @@ export class InteractiveMode {
 		this.programResume?.clear();
 
 		this.stop();
-		await this.runtimeHost.dispose();
+		await this.host.shutdown();
 
 		const resumeCommand = formatResumeCommand(this.sessionManager);
 		if (resumeCommand) {
@@ -4767,7 +4789,7 @@ export class InteractiveMode {
 		this.isShuttingDown = true;
 		this.recordCrash("terminal_lost", error);
 		killTrackedDetachedChildren();
-		void this.runtimeHost.dispose().finally(exit);
+		void this.host.shutdown().finally(exit);
 	}
 
 	/**

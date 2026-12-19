@@ -473,7 +473,12 @@ class SessionList implements Component, Focusable {
 			// Session display text (name or first message)
 			const hasName = !!session.name;
 			const displayText = session.name ?? session.firstMessage;
-			const normalizedMessage = displayText.replace(/[\x00-\x1f\x7f]/g, " ").trim();
+			// Owner and identity badges: spawned sessions look like regular sessions with a marker.
+			const badgeParts: string[] = [];
+			if (session.owner) badgeParts.push(`↑${session.owner.name ?? session.owner.sessionId.slice(0, 8)}`);
+			if (session.identity) badgeParts.push(session.identity);
+			const badge = badgeParts.length > 0 ? `[${badgeParts.join(" ")}] ` : "";
+			const normalizedMessage = badge + displayText.replace(/[\x00-\x1f\x7f]/g, " ").trim();
 
 			// Right side: message count and age
 			const age = formatSessionDate(session.modified);

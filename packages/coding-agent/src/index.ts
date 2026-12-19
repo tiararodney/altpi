@@ -259,6 +259,7 @@ export {
 	AgentSessionRuntime,
 	type AgentSessionRuntimeDiagnostic,
 	type AgentSessionServices,
+	type AttentionReason,
 	type CreateAgentSessionFromServicesOptions,
 	type CreateAgentSessionOptions,
 	type CreateAgentSessionResult,
@@ -281,7 +282,15 @@ export {
 	createReadOnlyTools,
 	createReadTool,
 	createWriteTool,
+	type HostEvent,
+	type HostedSession,
+	type HostedSessionInfo,
+	type HostedSessionStatus,
+	type OpenOptions,
 	type PromptTemplate,
+	SessionHost,
+	type SessionHostOptions,
+	type SpawnOptions,
 } from "./core/sdk.ts";
 export {
 	type BranchSummaryEntry,

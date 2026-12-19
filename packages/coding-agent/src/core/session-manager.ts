@@ -42,6 +42,14 @@ import {
 import { normalizeSessionConfig, patchSessionMcpServerConfig, type SessionConfig } from "./session-config.ts";
 export const CURRENT_SESSION_VERSION = 3;
 
+/** Who owns a session: the user (no `owner`) or the session that spawned it. */
+export interface SessionOwner {
+	kind: "session";
+	sessionId: string;
+	/** Display name of the owning session, as it was at spawn time. */
+	name?: string;
+}
+
 export interface SessionHeader {
 	type: "session";
 	version?: number; // v1 sessions don't have this
@@ -51,6 +59,8 @@ export interface SessionHeader {
 	parentSession?: string;
 	/** Per-session configuration layer, see `SessionConfig`. */
 	config?: SessionConfig;
+	/** The session that spawned this one. Absent means the user owns it. */
+	owner?: SessionOwner;
 }
 
 export interface NewSessionOptions {
@@ -58,6 +68,8 @@ export interface NewSessionOptions {
 	parentSession?: string;
 	/** Seeds the header's `config` block. */
 	config?: SessionConfig;
+	/** Seeds the header's `owner`. */
+	owner?: SessionOwner;
 }
 
 export interface SessionEntryBase {
@@ -241,6 +253,8 @@ export interface SessionInfo {
 	name?: string;
 	/** Path to the parent session (if this session was forked). */
 	parentSessionPath?: string;
+	/** The session that spawned this one. Absent means the user owns it. */
+	owner?: SessionOwner;
 	created: Date;
 	modified: Date;
 	messageCount: number;
@@ -878,6 +892,7 @@ async function buildSessionInfo(
 
 		const cwd = typeof header.cwd === "string" ? header.cwd : "";
 		const parentSessionPath = header.parentSession;
+		const owner = header.owner;
 		const headerTime = typeof header.timestamp === "string" ? new Date(header.timestamp).getTime() : NaN;
 		const modified =
 			typeof lastActivityTime === "number" && lastActivityTime > 0
@@ -892,6 +907,7 @@ async function buildSessionInfo(
 			cwd,
 			name,
 			parentSessionPath,
+			owner,
 			created: new Date(header.timestamp),
 			modified,
 			messageCount,
@@ -1101,6 +1117,7 @@ export class SessionManager {
 			cwd: this.cwd,
 			parentSession: options?.parentSession,
 			config: options?.config,
+			owner: options?.owner,
 		};
 		this.fileEntries = [header];
 		this.byId.clear();
@@ -1765,6 +1782,7 @@ export class SessionManager {
 			cwd: this.cwd,
 			parentSession: this.persist ? previousSessionFile : undefined,
 			config: this.getSessionConfig(),
+			owner: this.getHeader()?.owner,
 		};
 
 		// Collect labels for entries in the path
@@ -1937,6 +1955,7 @@ export class SessionManager {
 			cwd: resolvedTargetCwd,
 			parentSession: resolvedSourcePath,
 			config: normalizeSessionConfig(sourceHeader.config),
+			owner: sourceHeader.owner,
 		};
 		// Write the header and all non-header entries through one fd. Reopening the file per entry
 		// is slow where open/close is expensive (e.g. filesystem security monitors).

@@ -841,6 +841,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		sessionManager,
 		sessionStartEvent,
 		projectTrustContext,
+		sessionOptions: spawnedOptions,
 	}) => {
 		const isInitialRuntime = sessionStartEvent === undefined;
 		const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
@@ -961,15 +962,16 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			services,
 			sessionManager,
 			sessionStartEvent,
-			model: sessionOptions.model,
-			thinkingLevel: sessionOptions.thinkingLevel,
+			model: spawnedOptions?.model ?? sessionOptions.model,
+			thinkingLevel: spawnedOptions?.thinkingLevel ?? sessionOptions.thinkingLevel,
 			scopedModels: sessionOptions.scopedModels,
-			tools: sessionOptions.tools,
-			excludeTools: sessionOptions.excludeTools,
-			noTools: sessionOptions.noTools,
+			tools: spawnedOptions?.tools ?? sessionOptions.tools,
+			excludeTools: spawnedOptions?.excludeTools ?? sessionOptions.excludeTools,
+			noTools: spawnedOptions?.noTools ?? sessionOptions.noTools,
 			customTools: sessionOptions.customTools,
 		});
-		const cliThinkingOverride = parsed.thinking !== undefined || cliThinkingFromModel;
+		const cliThinkingOverride =
+			parsed.thinking !== undefined || cliThinkingFromModel || spawnedOptions?.thinkingLevel !== undefined;
 		if (created.session.model && cliThinkingOverride) {
 			created.session.setThinkingLevel(created.session.thinkingLevel);
 		}

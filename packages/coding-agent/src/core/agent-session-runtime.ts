@@ -10,7 +10,7 @@ import type {
 	SessionStartEvent,
 } from "./extensions/index.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
-import type { CreateAgentSessionResult } from "./sdk.ts";
+import type { CreateAgentSessionOptions, CreateAgentSessionResult } from "./sdk.ts";
 import { markSessionConfigUnconfirmed } from "./session-config.ts";
 import { assertSessionCwdExists } from "./session-cwd.ts";
 import { SessionManager } from "./session-manager.ts";
@@ -36,12 +36,23 @@ export interface CreateAgentSessionRuntimeResult extends CreateAgentSessionResul
  * When a replacement returns a different model runtime, the previous one is
  * disposed (`ModelRuntime.dispose()`) and must not be returned again.
  */
+/**
+ * Session options for one runtime that win over the host process's own options, as spawned sessions
+ * use them to scope a child away from the CLI that runs the host.
+ */
+export type RuntimeSessionOptions = Pick<
+	CreateAgentSessionOptions,
+	"model" | "thinkingLevel" | "tools" | "excludeTools" | "noTools"
+>;
+
 export type CreateAgentSessionRuntimeFactory = (options: {
 	cwd: string;
 	agentDir: string;
 	sessionManager: SessionManager;
 	sessionStartEvent?: SessionStartEvent;
 	projectTrustContext?: ProjectTrustContext;
+	/** Per-call session options that win over the factory's own option resolution. */
+	sessionOptions?: RuntimeSessionOptions;
 }) => Promise<CreateAgentSessionRuntimeResult>;
 
 /**
@@ -481,6 +492,7 @@ export async function createAgentSessionRuntime(
 		agentDir: string;
 		sessionManager: SessionManager;
 		sessionStartEvent?: SessionStartEvent;
+		sessionOptions?: RuntimeSessionOptions;
 	},
 ): Promise<AgentSessionRuntime> {
 	assertSessionCwdExists(options.sessionManager, options.cwd);

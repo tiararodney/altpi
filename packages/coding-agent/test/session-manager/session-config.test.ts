@@ -3,6 +3,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	markSessionConfigUnconfirmed,
 	mergeMcpConfigFile,
 	mergeSessionExtensionPaths,
 	normalizeSessionConfig,
@@ -314,5 +315,17 @@ describe("merge helpers for session config", () => {
 	it("mergeSessionExtensionPaths appends as written and deduplicates", () => {
 		const config = mergeSessionExtensionPaths({ extensions: { paths: ["./a.ts"] } }, ["./b.ts", "./a.ts"]);
 		expect(config.extensions).toEqual({ paths: ["./a.ts", "./b.ts"] });
+	});
+
+	it("markSessionConfigUnconfirmed marks only configs without a trusted value", () => {
+		expect(markSessionConfigUnconfirmed(undefined)).toBeUndefined();
+		expect(markSessionConfigUnconfirmed({ autoEnableCodemode: false })).toEqual({
+			autoEnableCodemode: false,
+			trusted: false,
+		});
+		const confirmed = { mcpServers: {}, trusted: true };
+		expect(markSessionConfigUnconfirmed(confirmed)).toBe(confirmed);
+		const unconfirmed = { mcpServers: {}, trusted: false };
+		expect(markSessionConfigUnconfirmed(unconfirmed)).toBe(unconfirmed);
 	});
 });

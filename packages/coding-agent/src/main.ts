@@ -55,7 +55,7 @@ import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
 import type { ProgressEvent } from "./core/package-manager.ts";
 import { type AppMode, resolveProjectTrusted } from "./core/project-trust.ts";
 import type { CreateAgentSessionOptions } from "./core/sdk.ts";
-import { mergeMcpConfigFile, mergeSessionExtensionPaths } from "./core/session-config.ts";
+import { markSessionConfigUnconfirmed, mergeMcpConfigFile, mergeSessionExtensionPaths } from "./core/session-config.ts";
 import {
 	formatMissingSessionCwdPrompt,
 	getMissingSessionCwdIssue,
@@ -420,7 +420,12 @@ export async function createSessionManager(
 		const resolved = await resolveSessionPath(parsed.fork, cwd, sessionDir);
 
 		switch (resolved.type) {
-			case "path":
+			case "path": {
+				// An explicit file path is a session pi did not create; its config is unconfirmed.
+				const manager = forkSessionOrExit(resolved.path, cwd, sessionDir, parsed.sessionId);
+				manager.setSessionConfig(markSessionConfigUnconfirmed(manager.getSessionConfig()));
+				return manager;
+			}
 			case "local":
 			case "global":
 				return forkSessionOrExit(resolved.path, cwd, sessionDir, parsed.sessionId);
@@ -435,7 +440,12 @@ export async function createSessionManager(
 		const resolved = await resolveSessionPath(parsed.session, cwd, sessionDir);
 
 		switch (resolved.type) {
-			case "path":
+			case "path": {
+				// An explicit file path is a session pi did not create; its config is unconfirmed.
+				const manager = openSessionOrExit(resolved.path, sessionDir);
+				manager.setSessionConfig(markSessionConfigUnconfirmed(manager.getSessionConfig()));
+				return manager;
+			}
 			case "local":
 				return openSessionOrExit(resolved.path, sessionDir);
 
@@ -905,6 +915,13 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 				message: `Extension package "${path}": ${warning}`,
 			})),
 		];
+		if (sessionManager.getSessionConfig()?.trusted === false) {
+			diagnostics.push({
+				type: "warning",
+				message:
+					"This session carries configuration that is not applied; the session file arrived from another source. Run /session-config to review and apply it.",
+			});
+		}
 
 		const modelPatterns = parsed.models ?? settingsManager.getEnabledModels();
 		const { scopedModels, diagnostics: modelScopeDiagnostics } =

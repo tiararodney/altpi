@@ -83,13 +83,15 @@ As built, with the remaining gaps:
   the stale entry.
 - Background UI: prompts and notices of a session that is not on screen are deferred (their
   promises wait) and flag `attention("prompt"/"notice")`; they run in order when the session
-  becomes active (`gated-ui-context.ts`). Open dialogs at switch time stay visible until answered,
-  and visual setters (widgets, footer, status) of background sessions still draw into the shared
-  TUI. Both are the remaining polish for this area.
+  becomes active (`gated-ui-context.ts`). Visual setters (widgets, footer, status, editor text)
+  defer the same way. Still forwarded while background: `onTerminalInput`, `getEditorText`,
+  `addAutocompleteProvider`, and `setEditor`. Switching is blocked while a modal dialog is open
+  ("answer it first"); making a dialog follow its session remains future work.
 - `/sessions` (`app.session.switcher`, `alt+s`) lists hosted sessions with status, owner/identity
-  badges, and unread counts; Enter switches, Esc closes. `app.session.next`/`previous` (`alt+]`,
-  `alt+[`) cycle. Bracket-key parsing on real terminals is unverified. Planned for the switcher:
-  abort/close/rename actions.
+  badges, and unread counts; Enter switches, Esc closes, `app.session.delete` (`ctrl+d`) closes a
+  session with confirmation (the file stays), `app.session.rename` (`ctrl+r`) renames it, and
+  `app.session.abort` (unbound by default) aborts its turn. `app.session.next`/`previous` (`alt+]`,
+  `alt+[`) cycle. Bracket-key parsing on real terminals is unverified.
 - The footer strip appears above the footer when more than one session is hosted; the `/resume`
   picker and the switcher show owner (`↑name`) and identity badges.
 - Exit confirms when more than one session runs ("N sessions are still running") and shuts them

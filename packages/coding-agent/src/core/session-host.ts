@@ -58,6 +58,8 @@ export interface HostedSession {
 	info(): HostedSessionInfo;
 	prompt(text: string, options?: PromptOptions): Promise<void>;
 	abort(): Promise<void>;
+	/** Transcript tail as plain `role: text` lines, newest last. */
+	read(limit?: number): string[];
 	/** Reset `unreadCount` and clear `attention` back to `idle`. */
 	acknowledge(): void;
 	/** Flag the session as needing attention, e.g. for a pending confirmation prompt. */
@@ -101,6 +103,8 @@ export interface SessionHostFacade {
 	close(sessionId: string): Promise<void>;
 	list(): HostedSessionInfo[];
 	get(sessionId: string): HostedSessionInfo | undefined;
+	/** Transcript tail as plain `role: text` lines, newest last. */
+	read(sessionId: string, limit?: number): string[];
 	subscribe(listener: (event: HostEvent) => void): () => void;
 }
 
@@ -288,6 +292,7 @@ export class SessionHost {
 			close: (id) => this.close(id),
 			list: () => this.list(),
 			get: (id) => this.get(id)?.info(),
+			read: (id, limit) => this.mustGet(id).read(limit),
 			subscribe: (listener) => this.subscribe(listener),
 		};
 	}
@@ -401,6 +406,25 @@ class HostedSessionImpl implements HostedSession {
 
 	async abort(): Promise<void> {
 		await this.runtime.session.abort();
+	}
+
+	read(limit = 20): string[] {
+		const lines: string[] = [];
+		for (const entry of this.sessionManager.getEntries()) {
+			if (entry.type !== "message") continue;
+			const message = entry.message;
+			if (message.role !== "user" && message.role !== "assistant") continue;
+			const content = message.content;
+			const text =
+				typeof content === "string"
+					? content
+					: content
+							.filter((block) => block.type === "text")
+							.map((block) => block.text)
+							.join(" ");
+			lines.push(`${message.role}: ${text}`);
+		}
+		return lines.slice(-limit);
 	}
 
 	acknowledge(): void {

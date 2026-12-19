@@ -13,6 +13,14 @@ pi --resume
 
 `--continue` opens the most recent session for the current directory. `--resume` opens the session picker. In interactive mode, `/resume` opens the same picker and `/new` starts a new session.
 
+Leaving a session does not end it: `/new`, `/resume`, `/fork`, and `/import` switch to the target
+session and keep the current one running in the background. `/sessions` (or `alt+s`) lists the
+sessions running in this pi with their status, ownership, and unread output and switches between
+them; `alt+]` and `alt+[` cycle through them. A background session that finishes a turn or waits
+for a confirmation is marked in the list and in the footer strip, and its UI prompts wait until
+you switch to it. Exiting pi asks first when other sessions are still running and shuts them all
+down.
+
 Each session records the working directory it was created in and never changes it. Pi runs a session in its working directory, so tools, `@path` references, project configuration, and context files resolve from there.
 
 | Entry point | Working directory |

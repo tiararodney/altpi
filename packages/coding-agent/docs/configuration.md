@@ -4,6 +4,15 @@ Pi supports user-level and project configuration. User-level configuration lives
 
 In interactive mode, use `/settings` to change common preferences. For other options, ask Pi to update the configuration or edit the relevant files directly. Run `/reload` after manually changing settings, keybindings, instructions, or resources.
 
+## Session configuration
+
+Each session's file carries a third configuration layer in its header: the `config` block with
+`mcpServers`, extensions, and session options. It wins over user and project configuration. Seed it
+with `--session-mcp-config` and `--session-extensions`, edit MCP entries with `/mcp` ("Enable in
+this session"), and inspect it with `/session-config`. A session file that arrives from another
+source carries unconfirmed configuration that is not applied until you apply it with
+`/session-config`. See [Session Format](session-format.md#session-config-layer).
+
 ## Agent directory
 
 The agent directory is shown as `<agent-dir>` below. Set its location with the `PI_CODING_AGENT_DIR` environment variable or the SDK's [`agentDir`](sdk.md) option.

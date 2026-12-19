@@ -29,6 +29,9 @@ Sessions have a version field in the header:
 
 Existing sessions are automatically migrated to the current version (v3) when loaded.
 
+New optional header fields (`parentSession`, `config`) need no version change. Versions that do not
+know them keep them unchanged when rewriting the file.
+
 ## Source Files
 
 Source on GitHub ([pi](https://github.com/earendil-works/pi)):
@@ -74,6 +77,32 @@ For sessions with a parent (created via `/fork`, `/clone`, or `newSession({ pare
 ```json
 {"type":"session","version":3,"id":"uuid","timestamp":"2024-12-03T14:00:00.000Z","cwd":"/path/to/project","parentSession":"/path/to/original/session.jsonl"}
 ```
+
+The optional `config` block holds the session's configuration layer, see
+[Session config layer](#session-config-layer):
+
+```json
+{"type":"session","version":3,"id":"uuid","timestamp":"2024-12-03T14:00:00.000Z","cwd":"/path/to/project","config":{"mcpServers":{"docs":{"url":"https://example.com/mcp"}},"extensions":{"paths":["./tools/ext.ts"],"disabled":["codemode"]}}}
+```
+
+### Session config layer
+
+The header's `config` block is the highest-precedence configuration layer (user -> project ->
+session) for MCP servers, extensions, and session options. It is seeded with
+`--session-mcp-config` and `--session-extensions`, edited per server with `/mcp` ("Enable in this
+session"), and inspected with `/session-config`.
+
+- `mcpServers` and `autoEnableCodemode` use the [`mcp.json` shape](mcp.md#configure-servers). A
+  session entry replaces the user or project entry with the same name; an entry without `command`,
+  `url`, or `type` overrides only `enabled`, `exposure`, and `toolExposure` of the entry below it.
+  Session entries cannot use `auth`, like project entries.
+- `extensions.paths` adds extension files or directories, resolved against the session's working
+  directory. `extensions.disabled` skips extensions by built-in name or by path.
+- `options` persists the session's `model`, `thinkingLevel`, `tools`, `excludeTools`, and `noTools`,
+  so resuming restores its scope. Explicit CLI flags win over it.
+- `trusted: false` marks configuration that arrived with a session file from another source. It is
+  not applied until the user applies it with `/session-config`. Absent `trusted` counts as trusted:
+  sessions pi created locally, and forks of confirmed sessions.
 
 ### SessionMessageEntry
 

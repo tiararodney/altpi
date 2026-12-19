@@ -41,6 +41,12 @@ A project entry without `command`, `url`, or `type` overrides only `enabled`, `e
 }
 ```
 
+Sessions add a third layer: the [`config` block of the session header](session-format.md#session-config-layer).
+Its `mcpServers` merge after the project file with the same rules and mark their entries as
+session-scope. `/mcp` offers "Enable in this session" and "Disable in this session" for any server;
+those changes save to the session header. A session file that arrives from another source carries
+unconfirmed configuration that is not applied until you apply it with `/session-config`.
+
 The format matches other MCP clients:
 
 ```json
@@ -90,7 +96,7 @@ Keep personal servers and servers with credentials in the user-level file. Use t
 
 `/mcp` lists configured servers with their state, tool count, exposure, and configuration source. Servers that need attention appear first. Select a server to inspect its tools and connection details, reconnect, sign in or out, change exposure, or enable and disable it.
 
-Exposure and enabled-state changes are saved to the file that defines the server without replacing unrelated content. In a trusted project, "Enable in this project" and "Disable in this project" add a project override for a user-level server; later changes to that server are saved to the override. Disabled servers remain listed. Outside the interactive TUI, `/mcp` prints server status; `/mcp login <server>`, `/mcp logout <server>`, and `/mcp reconnect <server>` perform those actions directly.
+Exposure and enabled-state changes are saved to the file that defines the server without replacing unrelated content. Changes that target the session layer ("Enable in this session", "Disable in this session") are saved to the `config` block of the session header instead. In a trusted project, "Enable in this project" and "Disable in this project" add a project override for a user-level server; later changes to that server are saved to the override. Disabled servers remain listed. Outside the interactive TUI, `/mcp` prints server status; `/mcp login <server>`, `/mcp logout <server>`, and `/mcp reconnect <server>` perform those actions directly.
 
 Shell commands work without a session: `pi mcp add`, `pi mcp remove`, `pi mcp list`, `pi mcp login`, and `pi mcp logout`. Shell commands do not load extensions.
 

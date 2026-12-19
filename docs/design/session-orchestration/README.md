@@ -63,9 +63,9 @@ not "will be offered upstream". So:
 
 ## Open decisions
 
-1. Security rule for session config in files that were not created locally (`/import`,
-   copied session files). See `01-session-config.md`, "Security". Proposal: apply only
-   after the user confirms the carried config once per session.
+1. ~~Security rule for session config in files that were not created locally~~
+   Decided in slice 1: `trusted: false` at import and explicit-path opens, applied with
+   `/session-config` (see `01-session-config.md`, "Security").
 2. Orphan policy when an owning session closes while children run. Proposal: children
    keep running and are flagged as orphaned; closing them is explicit.
 3. Whether spawned sessions can spawn sessions themselves, and with which limits.

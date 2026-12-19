@@ -10,7 +10,9 @@
  * the declared shape on read and keeps unknown fields so they round-trip through file rewrites.
  */
 
+import { readFileSync } from "node:fs";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { stripBom } from "../utils/text.ts";
 import { applyMcpServerConfigPatch, type McpServerConfigPatch } from "./mcp-servers.ts";
 
 /** Session-layer `mcpServers` entries as written in the header: `mcp.json` entries, unvalidated. */
@@ -132,4 +134,31 @@ export function patchSessionMcpServerConfig(
 	servers[name] = server;
 	applyMcpServerConfigPatch(server, patch);
 	return { ...config, mcpServers: servers };
+}
+
+/**
+ * Merge one `mcp.json`-shaped file's `mcpServers` into the config layer, replacing entries by name.
+ * Throws when the file is unreadable or has the wrong shape.
+ */
+export function mergeMcpConfigFile(config: SessionConfig | undefined, filePath: string): SessionConfig {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(stripBom(readFileSync(filePath, "utf8")));
+	} catch (error) {
+		throw new Error(`${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (!isRecord(parsed) || (parsed.mcpServers !== undefined && !isRecord(parsed.mcpServers))) {
+		throw new Error(`${filePath}: expected an object with an "mcpServers" object`);
+	}
+	const servers = isRecord(parsed.mcpServers) ? parsed.mcpServers : {};
+	return { ...config, mcpServers: { ...(config?.mcpServers ?? {}), ...servers } };
+}
+
+/** Add extension paths to the config layer as written, keeping existing entries and deduplicating. */
+export function mergeSessionExtensionPaths(config: SessionConfig | undefined, paths: readonly string[]): SessionConfig {
+	const merged = [...(config?.extensions?.paths ?? [])];
+	for (const path of paths) {
+		if (!merged.includes(path)) merged.push(path);
+	}
+	return { ...config, extensions: { ...config?.extensions, paths: merged } };
 }

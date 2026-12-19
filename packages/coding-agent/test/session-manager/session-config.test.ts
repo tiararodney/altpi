@@ -3,6 +3,8 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	mergeMcpConfigFile,
+	mergeSessionExtensionPaths,
 	normalizeSessionConfig,
 	patchSessionMcpServerConfig,
 	type SessionConfig,
@@ -270,5 +272,47 @@ describe("session layer in loadMcpConfig", () => {
 			sessionFile,
 		});
 		expect(errors).toEqual([`${sessionFile}: server "my_tools" conflicts with "my-tools"`]);
+	});
+});
+
+describe("merge helpers for session config", () => {
+	let tempDir: string;
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "session-config-merge-"));
+	});
+
+	afterEach(() => {
+		rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	it("mergeMcpConfigFile replaces entries by name and keeps the rest", () => {
+		writeFileSync(
+			join(tempDir, "mcp.json"),
+			JSON.stringify({ mcpServers: { a: { command: "x" }, b: { url: "https://b" } } }),
+		);
+		const config = mergeMcpConfigFile(
+			{ mcpServers: { b: { command: "old" }, c: { command: "c" } } },
+			join(tempDir, "mcp.json"),
+		);
+		expect(config.mcpServers).toEqual({
+			a: { command: "x" },
+			b: { url: "https://b" },
+			c: { command: "c" },
+		});
+	});
+
+	it("mergeMcpConfigFile throws on the wrong shape", () => {
+		writeFileSync(join(tempDir, "bad.json"), JSON.stringify({ mcpServers: [] }));
+		expect(() => mergeMcpConfigFile(undefined, join(tempDir, "bad.json"))).toThrow("expected an object");
+	});
+
+	it("mergeMcpConfigFile throws on an unreadable file", () => {
+		expect(() => mergeMcpConfigFile(undefined, join(tempDir, "missing.json"))).toThrow("missing.json");
+	});
+
+	it("mergeSessionExtensionPaths appends as written and deduplicates", () => {
+		const config = mergeSessionExtensionPaths({ extensions: { paths: ["./a.ts"] } }, ["./b.ts", "./a.ts"]);
+		expect(config.extensions).toEqual({ paths: ["./a.ts", "./b.ts"] });
 	});
 });

@@ -55,6 +55,7 @@ import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
 import type { ProgressEvent } from "./core/package-manager.ts";
 import { type AppMode, resolveProjectTrusted } from "./core/project-trust.ts";
 import type { CreateAgentSessionOptions } from "./core/sdk.ts";
+import { mergeMcpConfigFile, mergeSessionExtensionPaths } from "./core/session-config.ts";
 import {
 	formatMissingSessionCwdPrompt,
 	getMissingSessionCwdIssue,
@@ -781,6 +782,23 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			process.exit(1);
 		}
 		sessionManager.appendSessionInfo(name);
+	}
+	// Seed a new session's config layer, patch a resumed one: the flags are explicit user intent for
+	// this session, so they persist to its header.
+	if (parsed.sessionMcpConfig ?? parsed.sessionExtensions) {
+		try {
+			let config = sessionManager.getSessionConfig();
+			for (const file of parsed.sessionMcpConfig ?? []) {
+				config = mergeMcpConfigFile(config, resolvePath(file));
+			}
+			if (parsed.sessionExtensions) {
+				config = mergeSessionExtensionPaths(config, parsed.sessionExtensions);
+			}
+			sessionManager.setSessionConfig(config);
+		} catch (error) {
+			console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`));
+			process.exit(1);
+		}
 	}
 	time("createSessionManager");
 

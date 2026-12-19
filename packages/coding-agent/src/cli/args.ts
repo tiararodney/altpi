@@ -26,6 +26,10 @@ export interface Args {
 	noSession?: boolean;
 	session?: string;
 	sessionId?: string;
+	/** `mcp.json`-shaped files to merge into the session's config layer. */
+	sessionMcpConfig?: string[];
+	/** Extension paths to add to the session's config layer, as written. */
+	sessionExtensions?: string[];
 	fork?: string;
 	sessionDir?: string;
 	models?: string[];
@@ -183,6 +187,12 @@ export function parseArgs(args: string[]): Args {
 			result.fork = args[++i];
 		} else if (arg === "--session-dir" && i + 1 < args.length) {
 			result.sessionDir = args[++i];
+		} else if (arg === "--session-mcp-config" && i + 1 < args.length) {
+			result.sessionMcpConfig = result.sessionMcpConfig ?? [];
+			result.sessionMcpConfig.push(args[++i]);
+		} else if (arg === "--session-extensions" && i + 1 < args.length) {
+			result.sessionExtensions = result.sessionExtensions ?? [];
+			result.sessionExtensions.push(args[++i]);
 		} else if (arg === "--models" && i + 1 < args.length) {
 			result.models = args[++i]
 				.split(",")
@@ -361,6 +371,8 @@ ${chalk.bold("Options:")}
   --session-id <id>              Use the current directory's existing session with the ID, creating it otherwise
   --fork <path|id>               Fork a session by file path or full/partial ID into the current directory
   --session-dir <dir>            Directory for session storage and lookup (overrides ${ENV_SESSION_DIR} and the sessionDir setting)
+  --session-mcp-config <file>    Merge an mcp.json's servers into this session's config layer (can be used multiple times)
+  --session-extensions <path>    Add an extension file or directory to this session's config layer (can be used multiple times)
   --agent-dir <dir>              Config directory for settings, auth, and resources (overrides ${ENV_AGENT_DIR})
   --no-session                   Don't save session (ephemeral)
   --name, -n <name>              Set session display name

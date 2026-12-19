@@ -75,7 +75,12 @@ import {
 	parseSkillBlock,
 	resolveTreeNavigationTarget,
 } from "../../core/agent-session.ts";
-import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
+import {
+	type AgentSessionRuntime,
+	importSessionFile,
+	resolveForkTarget,
+	SessionImportFileNotFoundError,
+} from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import {
 	CACHE_TTL_MS,
@@ -2234,7 +2239,7 @@ export class InteractiveMode {
 				},
 				fork: async (entryId, options) => {
 					try {
-						const result = await this.runtimeHost.fork(entryId, options);
+						const result = await this.forkToHostedSession(entryId, options);
 						if (!result.cancelled) {
 							this.editor.setText(result.selectedText ?? "");
 							this.showStatus("Forked to new session");
@@ -5948,7 +5953,7 @@ export class InteractiveMode {
 				async (entryId) => {
 					done();
 					try {
-						const result = await this.runtimeHost.fork(entryId);
+						const result = await this.forkToHostedSession(entryId);
 						if (result.cancelled) {
 							this.ui.requestRender();
 							return;
@@ -5978,7 +5983,7 @@ export class InteractiveMode {
 		}
 
 		try {
-			const result = await this.runtimeHost.fork(leafId, { position: "at" });
+			const result = await this.forkToHostedSession(leafId, { position: "at" });
 			if (result.cancelled) {
 				this.ui.requestRender();
 				return;
@@ -6289,6 +6294,77 @@ export class InteractiveMode {
 		}
 		this.showStatus(`Forked into new session ${fork.getSessionId()} in ${cwd}`);
 		return result;
+	}
+
+	/**
+	 * Fork at an entry into a new hosted session and switch to it, keeping the current session
+	 * running. In-memory sessions have no file to fork from and keep the replacement behavior.
+	 */
+	private async forkToHostedSession(
+		entryId: string,
+		options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+	): Promise<{ cancelled: boolean; selectedText?: string }> {
+		const position = options?.position ?? "before";
+		const sourceFile = this.session.sessionFile;
+		if (!sourceFile || !this.sessionManager.isPersisted()) {
+			return this.runtimeHost.fork(entryId, options);
+		}
+		const leaving = this.session;
+		if (leaving.extensionRunner.hasHandlers("session_before_fork")) {
+			const result = await leaving.extensionRunner.emit({ type: "session_before_fork", entryId, position });
+			if (result?.cancel === true) {
+				return { cancelled: true };
+			}
+		}
+		const { targetLeafId, selectedText } = resolveForkTarget(this.sessionManager, entryId, position);
+		let forkedPath: string;
+		if (!targetLeafId) {
+			const fresh = SessionManager.create(this.sessionManager.getCwd(), this.sessionManager.getCustomSessionDir());
+			fresh.newSession({ parentSession: sourceFile });
+			forkedPath = fresh.getSessionFile()!;
+		} else {
+			if (!fs.existsSync(sourceFile)) {
+				throw new Error("This session has not been saved yet. Send a message before cloning or forking it.");
+			}
+			// A second manager extracts the branch into a new file; the live session is untouched.
+			const reader = SessionManager.open(
+				sourceFile,
+				this.sessionManager.getCustomSessionDir(),
+				this.sessionManager.getCwd(),
+			);
+			forkedPath = reader.createBranchedSession(targetLeafId) ?? "";
+			if (!forkedPath) {
+				throw new Error("Failed to create forked session");
+			}
+		}
+		const entry = await this.host.open(forkedPath, { sessionDir: this.sessionManager.getCustomSessionDir() });
+		const result = await this.switchToHostedSession(entry, options?.withSession);
+		if (result.cancelled) {
+			// An extension vetoed the switch; drop the fork so cancelling leaves no copy behind.
+			await this.host.close(entry.id);
+			fs.rmSync(forkedPath, { force: true });
+			return { cancelled: true };
+		}
+		return { cancelled: false, selectedText };
+	}
+
+	/** Import a JSONL session file as a hosted session and switch to it, keeping the current one running. */
+	private async importToHostedSession(inputPath: string, cwdOverride?: string): Promise<void> {
+		const imported = await importSessionFile(inputPath, {
+			sessionDir: this.sessionManager.getSessionDir(),
+			currentCwd: this.sessionManager.getCwd(),
+			customSessionDir: this.sessionManager.getCustomSessionDir(),
+			cwdOverride,
+			confirm: (destinationPath) => this.confirmSessionSwitch("resume", destinationPath),
+		});
+		if (imported.cancelled || !imported.sessionManager) {
+			this.showStatus("Import cancelled");
+			return;
+		}
+		const entry = await this.host.open(imported.sessionManager.getSessionFile()!, {
+			sessionDir: this.sessionManager.getCustomSessionDir(),
+		});
+		await this.switchToHostedSession(entry);
 	}
 
 	private getLoginProviderOptions(authType?: "oauth" | "api_key"): AuthSelectorProvider[] {
@@ -7091,7 +7167,10 @@ export class InteractiveMode {
 			return;
 		}
 
-		const confirmed = await this.showExtensionConfirm("Import session", `Replace current session with ${inputPath}?`);
+		const confirmed = await this.showExtensionConfirm(
+			"Import session",
+			`Open ${inputPath}? The current session keeps running.`,
+		);
 		if (!confirmed) {
 			this.showStatus("Import cancelled");
 			return;
@@ -7099,18 +7178,14 @@ export class InteractiveMode {
 
 		try {
 			this.clearStatusIndicator();
-			const result = await this.runtimeHost.importFromJsonl(inputPath);
-			if (result.cancelled) {
-				this.showStatus("Import cancelled");
-				return;
-			}
+			await this.importToHostedSession(inputPath);
 			this.showStatus(`Session imported from: ${inputPath}`);
 		} catch (error: unknown) {
 			if (error instanceof MissingSessionCwdError) {
 				switch (await this.promptForMissingSessionCwd(error)) {
 					case "continue": {
-						const result = await this.runtimeHost.importFromJsonl(inputPath, error.issue.fallbackCwd);
-						this.showStatus(result.cancelled ? "Import cancelled" : `Session imported from: ${inputPath}`);
+						await this.importToHostedSession(inputPath, error.issue.fallbackCwd);
+						this.showStatus(`Session imported from: ${inputPath}`);
 						return;
 					}
 					case "fork": {

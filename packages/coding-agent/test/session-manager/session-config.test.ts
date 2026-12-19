@@ -3,6 +3,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	getApplicableSessionOptions,
 	markSessionConfigUnconfirmed,
 	mergeMcpConfigFile,
 	mergeSessionExtensionPaths,
@@ -327,5 +328,11 @@ describe("merge helpers for session config", () => {
 		expect(markSessionConfigUnconfirmed(confirmed)).toBe(confirmed);
 		const unconfirmed = { mcpServers: {}, trusted: false };
 		expect(markSessionConfigUnconfirmed(unconfirmed)).toBe(unconfirmed);
+	});
+
+	it("getApplicableSessionOptions skips unconfirmed configs", () => {
+		expect(getApplicableSessionOptions(undefined)).toBeUndefined();
+		expect(getApplicableSessionOptions({ options: { tools: ["read"] } })).toEqual({ tools: ["read"] });
+		expect(getApplicableSessionOptions({ trusted: false, options: { tools: ["read"] } })).toBeUndefined();
 	});
 });

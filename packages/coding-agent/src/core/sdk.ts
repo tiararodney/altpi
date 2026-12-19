@@ -17,6 +17,7 @@ import { findInitialModel } from "./model-resolver.ts";
 import { ModelRuntime } from "./model-runtime.ts";
 import type { ResourceLoader } from "./resource-loader.ts";
 import { DefaultResourceLoader } from "./resource-loader.ts";
+import { getApplicableSessionOptions } from "./session-config.ts";
 import { getDefaultSessionDir, SessionManager } from "./session-manager.ts";
 import {
 	applyToolModifiers,
@@ -217,6 +218,10 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	const hasExistingSession = existingSession.messages.length > 0;
 	const hasThinkingEntry = sessionManager.getBranch().some((entry) => entry.type === "thinking_level_change");
 
+	// Session config layer options: defaults below the explicit options above them. Model and thinking
+	// level apply to a new session only; a resumed session restores them from its entries instead.
+	const configOptions = getApplicableSessionOptions(sessionManager.getSessionConfig());
+
 	let model = options.model;
 	let modelFallbackMessage: string | undefined;
 
@@ -235,6 +240,16 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		if (!model) {
 			modelFallbackMessage = `Could not restore model ${sessionModel.provider}/${sessionModel.modelId}`;
 		}
+	}
+
+	// The session config layer's model names a model directly ("provider/id"), unlike --model patterns.
+	if (!model && !hasExistingSession && configOptions?.model) {
+		const separator = configOptions.model.indexOf("/");
+		const found =
+			separator > 0
+				? modelRuntime.getModel(configOptions.model.slice(0, separator), configOptions.model.slice(separator + 1))
+				: undefined;
+		if (found) model = found;
 	}
 
 	// If still no model, use findInitialModel (checks settings default, then provider defaults)
@@ -256,7 +271,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		}
 	}
 
-	let thinkingLevel = options.thinkingLevel;
+	let thinkingLevel = options.thinkingLevel ?? (!hasExistingSession ? configOptions?.thinkingLevel : undefined);
 
 	// If session has data, restore thinking level from it
 	if (thinkingLevel === undefined && hasExistingSession) {
@@ -283,19 +298,22 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		thinkingLevel = clampThinkingLevel(model, thinkingLevel) as ThinkingLevel;
 	}
 
-	const toolListError = options.tools ? getToolListError(options.tools) : undefined;
+	// Tool selection: explicit options, then the session config layer, then the settings defaults.
+	const tools = options.tools ?? configOptions?.tools;
+	const noTools = options.noTools ?? configOptions?.noTools;
+	const excludedToolNames = options.excludeTools ?? configOptions?.excludeTools;
+	const toolListError = tools ? getToolListError(tools) : undefined;
 	if (toolListError) throw new Error(`Invalid tools option: ${toolListError}`);
-	const defaultToolNames = options.noTools ? [] : (settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES);
+	const defaultToolNames = noTools ? [] : (settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES);
 	// A `tools` list of only `+name`/`-name` entries changes the default selection instead of
 	// replacing it, like the `defaultTools` setting.
-	const toolModifiers = options.tools?.some(isToolModifier) ? options.tools : undefined;
-	const selectedToolNames = toolModifiers ? applyToolModifiers(defaultToolNames, toolModifiers) : options.tools;
+	const toolModifiers = tools?.some(isToolModifier) ? tools : undefined;
+	const selectedToolNames = toolModifiers ? applyToolModifiers(defaultToolNames, toolModifiers) : tools;
 	const allowedToolNames = toolModifiers
-		? options.noTools === "all"
+		? noTools === "all"
 			? selectedToolNames
 			: undefined
-		: (options.tools ?? (options.noTools === "all" ? [] : undefined));
-	const excludedToolNames = options.excludeTools;
+		: (tools ?? (noTools === "all" ? [] : undefined));
 	const isExcludedTool = excludedToolNames ? createToolNameMatcher(excludedToolNames) : undefined;
 	const initialActiveToolNames = (selectedToolNames ?? defaultToolNames).filter((name) => !isExcludedTool?.(name));
 
@@ -471,7 +489,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		modelRuntime,
 		cacheWarmer,
 		initialActiveToolNames,
-		usesDefaultTools: (options.tools === undefined || toolModifiers !== undefined) && !options.noTools,
+		usesDefaultTools: (tools === undefined || toolModifiers !== undefined) && !noTools,
 		defaultToolModifiers: toolModifiers,
 		allowedToolNames,
 		excludedToolNames,

@@ -171,3 +171,8 @@ export function markSessionConfigUnconfirmed(config: SessionConfig | undefined):
 	if (!config || config.trusted !== undefined) return config;
 	return { ...config, trusted: false };
 }
+
+/** The session's options to apply, or undefined while its config is unconfirmed (`trusted: false`). */
+export function getApplicableSessionOptions(config: SessionConfig | undefined): SessionOptionsConfig | undefined {
+	return config && config.trusted !== false ? config.options : undefined;
+}

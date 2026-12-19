@@ -35,6 +35,7 @@ import {
 } from "./package-manager.ts";
 import type { PromptTemplate } from "./prompt-templates.ts";
 import { loadPromptTemplates } from "./prompt-templates.ts";
+import type { SessionConfig, SessionExtensionsConfig } from "./session-config.ts";
 import { SettingsManager } from "./settings-manager.ts";
 import type { Skill } from "./skills.ts";
 import { loadSkills } from "./skills.ts";
@@ -326,6 +327,11 @@ export interface DefaultResourceLoaderOptions {
 	noExtensions?: boolean;
 	/** Built-in extensions not to load, by name (such as `mcp`), even when settings or `-e` enable them. */
 	disabledBuiltinExtensions?: string[];
+	/**
+	 * Session configuration layer (the session header's `config` block): extra extension paths and
+	 * extensions to skip. Not applied while its `trusted` flag is `false`.
+	 */
+	sessionConfig?: SessionConfig;
 	noSkills?: boolean;
 	noPromptTemplates?: boolean;
 	noThemes?: boolean;
@@ -366,6 +372,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private builtinExtensions: Map<string, BuiltinExtension>;
 	private noExtensions: boolean;
 	private disabledBuiltinExtensions: Set<string>;
+	private sessionConfig: SessionConfig | undefined;
 	private noSkills: boolean;
 	private noPromptTemplates: boolean;
 	private noThemes: boolean;
@@ -434,6 +441,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		this.additionalThemePaths = options.additionalThemePaths ?? [];
 		this.noExtensions = options.noExtensions ?? false;
 		this.disabledBuiltinExtensions = new Set(options.disabledBuiltinExtensions);
+		this.sessionConfig = options.sessionConfig;
 		this.noSkills = options.noSkills ?? false;
 		this.noPromptTemplates = options.noPromptTemplates ?? false;
 		this.noThemes = options.noThemes ?? false;
@@ -620,18 +628,29 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const cliEnabledPrompts = getEnabledPaths(cliExtensionPaths.prompts);
 		const cliEnabledThemes = getEnabledPaths(cliExtensionPaths.themes);
 
+		const sessionExtensions = this.getSessionExtensions();
+		const sessionExtensionPaths = sessionExtensions?.paths ?? [];
+		for (const path of sessionExtensionPaths.map((p) => this.resolveResourcePath(p))) {
+			if (!metadataByPath.has(path)) {
+				metadataByPath.set(path, { source: "session", scope: "temporary", origin: "top-level" });
+			}
+		}
+
 		const extensionPaths = (
-			this.noExtensions ? cliEnabledExtensions : this.mergePaths(cliEnabledExtensions, enabledExtensions)
+			this.noExtensions
+				? cliEnabledExtensions
+				: this.mergePaths(sessionExtensionPaths, this.mergePaths(cliEnabledExtensions, enabledExtensions))
 		).filter(
 			(path) =>
-				!path.startsWith(BUILTIN_PATH_PREFIX) ||
-				!this.disabledBuiltinExtensions.has(path.slice(BUILTIN_PATH_PREFIX.length)),
+				(!path.startsWith(BUILTIN_PATH_PREFIX) ||
+					!this.disabledBuiltinExtensions.has(path.slice(BUILTIN_PATH_PREFIX.length))) &&
+				!this.isDisabledBySession(path, sessionExtensions?.disabled),
 		);
 
 		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
 		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, preTrustExtensions);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
-		for (const p of this.additionalExtensionPaths) {
+		for (const p of [...this.additionalExtensionPaths, ...sessionExtensionPaths]) {
 			if (isLocalPath(p)) {
 				const resolved = this.resolveResourcePath(p);
 				if (!existsSync(resolved)) {
@@ -730,11 +749,18 @@ export class DefaultResourceLoader implements ResourceLoader {
 		});
 		const enabledExtensions = resolvedPaths.extensions.filter((r) => r.enabled).map((r) => r.path);
 		const cliEnabledExtensions = cliExtensionPaths.extensions.filter((r) => r.enabled).map((r) => r.path);
+		const sessionExtensions = this.getSessionExtensions();
+		const sessionExtensionPaths = sessionExtensions?.paths ?? [];
 		// Built-in extensions wait for the final pass: project settings can disable them, and a loaded
 		// extension cannot be unloaded.
 		const extensionPaths = (
-			this.noExtensions ? cliEnabledExtensions : this.mergePaths(cliEnabledExtensions, enabledExtensions)
-		).filter((path) => !path.startsWith(BUILTIN_PATH_PREFIX));
+			this.noExtensions
+				? cliEnabledExtensions
+				: this.mergePaths(sessionExtensionPaths, this.mergePaths(cliEnabledExtensions, enabledExtensions))
+		).filter(
+			(path) =>
+				!path.startsWith(BUILTIN_PATH_PREFIX) && !this.isDisabledBySession(path, sessionExtensions?.disabled),
+		);
 		const metadataByPath = new Map(
 			[...resolvedPaths.extensions, ...cliExtensionPaths.extensions].map((resource) => [
 				resource.path,
@@ -1084,6 +1110,25 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 	private resolveResourcePath(p: string): string {
 		return isSyntheticPath(p) ? p : resolvePath(p, this.cwd, { trim: true });
+	}
+
+	/** The session's extension config to apply, or undefined while its `trusted` flag is `false`. */
+	private getSessionExtensions(): SessionExtensionsConfig | undefined {
+		const config = this.sessionConfig;
+		return config && config.trusted !== false ? config.extensions : undefined;
+	}
+
+	/** Whether the session's `extensions.disabled` names `path`: the path as written or resolved, or a built-in's name. */
+	private isDisabledBySession(path: string, disabled: readonly string[] | undefined): boolean {
+		if (!disabled) return false;
+		return disabled.some(
+			(entry) =>
+				entry === path ||
+				(isSyntheticPath(path)
+					? path === `${BUILTIN_PATH_PREFIX}${entry}`
+					: !isSyntheticPath(entry) &&
+						getResourcePathKey(this.resolveResourcePath(entry)) === getResourcePathKey(path)),
+		);
 	}
 
 	private loadThemes(

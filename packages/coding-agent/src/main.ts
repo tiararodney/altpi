@@ -857,6 +857,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			resourceLoaderOptions: {
 				packageCommandOutput,
 				onPackageProgress,
+				sessionConfig: sessionManager.getSessionConfig(),
 				additionalExtensionPaths: resolvedExtensionPaths,
 				additionalSkillPaths: resolvedSkillPaths,
 				additionalPromptTemplatePaths: resolvedPromptTemplatePaths,

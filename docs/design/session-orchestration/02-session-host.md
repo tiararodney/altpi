@@ -21,54 +21,53 @@ process-level session owner.
 
 ### API surface
 
+As implemented in `core/session-host.ts`:
+
 ```ts
 class SessionHost {
   create(options: SpawnOptions): Promise<HostedSession>;
-  open(sessionPath: string, options?: OpenOptions): Promise<HostedSession>;
-  close(id: string, reason?: "user" | "owner" | "shutdown"): Promise<void>;
-  list(): SessionSummary[];
+  open(sessionPath: string, options?: OpenOptions): Promise<HostedSession>; // one runtime per file
+  close(id: string): Promise<void>;     // normal teardown; owner close orphans children
+  shutdown(): Promise<void>;
+  list(): HostedSessionInfo[];
   get(id: string): HostedSession | undefined;
-  switchTo(id: string): void;          // foreground for the attached UI
+  switchTo(id: string): void;           // foreground for the attached UI; counts as seeing output
   active(): HostedSession | undefined;
   subscribe(fn: (event: HostEvent) => void): () => void;
-  shutdown(): Promise<void>;
+  facadeFor(sessionId: string): SessionHostFacade;  // what that session's ctx.sessions returns
 }
 
 interface HostedSession {
-  id: string;                          // session file id
-  runtime: AgentSessionRuntime;
-  status: SessionStatus;
-  owner?: { kind: "session"; sessionId: string };
-  unreadCount: number;
+  id: string;                           // session id (header id)
+  runtime: AgentSessionRuntime;         // throws while the session is starting
+  info(): HostedSessionInfo;            // snapshot: id, file, cwd, name, status, owner, orphaned, unread
   prompt(text: string, options?: PromptOptions): Promise<void>;
   abort(): Promise<void>;
-  updateConfig(patch: SessionConfigPatch): void;
+  acknowledge(): void;                  // clears attention and unread
+  attention(reason: AttentionReason): void;
 }
 
-type SessionStatus = "starting" | "idle" | "running" | "attention" | "error";
+type HostedSessionStatus = "starting" | "running" | "idle" | "attention" | "error";
+type AttentionReason = "settled" | "prompt" | "orphaned" | "failed";
 
-interface HostEvent {
-  sessionId: string;
-  kind: "status_changed" | "attention" | "session_event";
-  ...  // status_changed: from/to; attention: reason; session_event: AgentSessionEvent
-}
-
-interface SpawnOptions {
-  cwd?: string;
-  sessionConfig?: SessionConfig;       // slice 1 block; seeds the header
-  parentSession?: string;              // sets header owner/parentSession
-  owner?: { kind: "session"; sessionId: string };
-  model?: Model<any>;
-  thinkingLevel?: ThinkingLevel;
-  tools?: string[];
-  excludeTools?: string[];
-  noTools?: "all" | "builtin";
+interface SessionHostFacade {           // ctx.sessions (optional on ExtensionContext)
+  create(options?: Omit<SpawnOptions, "owner">): Promise<HostedSessionInfo>;  // owner = bound session
+  send(sessionId, text, options?): Promise<void>;
+  abort(sessionId): Promise<void>;
+  close(sessionId): Promise<void>;
+  list(): HostedSessionInfo[];
+  get(sessionId): HostedSessionInfo | undefined;
+  subscribe(fn: (event: HostEvent) => void): () => void;
 }
 ```
 
 `SpawnOptions` maps 1:1 onto `CreateAgentSessionOptions` and the session config block;
-nothing new is invented. `updateConfig` is the slice-1 patch path, callable while the
-session runs (it takes effect on the next resource reload).
+nothing new is invented. Spawn options ride the runtime factory as per-call
+`sessionOptions`, so a spawned session's scope wins over the host process's CLI flags.
+Config writes go through `runtime.session.sessionManager` (`setSessionConfig`,
+`patchMcpServerConfig`); the sketched `HostedSession.updateConfig` was dropped as
+redundant. `SessionHostFacade` has no `wait`: slice 4 builds its wait cursor on
+`subscribe`.
 
 ### Isolation and sharing
 
@@ -87,18 +86,19 @@ the coupling while per-session config can differ; revisit only if the count matt
 
 `status` derives from the session's own events and state; the host does not poll:
 
-- `starting`: created, resources loading.
+- `starting`: created, the runtime is still being built.
 - `running`: a turn is in progress (`turn_start` ... before `agent_settled`).
-- `idle`: settled and waiting for its next prompt (`agent_settled`).
-- `attention`: settled after a turn (the "finished, your move" case), a confirmation
-  or input prompt is pending (the `UIPromptKind` surface: `select`, `confirm`, `input`,
-  `editor`, `custom`), or the session is orphaned (its owner closed).
-- `error`: turn failed or the session crashed.
+- `attention`: the turn settled (the "finished, your move" case), a confirmation or
+  input prompt is pending (`attention("prompt")` from the UI layer), the session is
+  orphaned (its owner closed), or it failed to start.
+- `idle`: fresh, or attention acknowledged.
+- `error`: the spawn failed. Turn-level failures have no distinct event in `AgentEvent`
+  yet; they surface as a settled turn.
 
 A session that an extension keeps turning (for example by answering a settled event
 with a new prompt) goes back to `running`; extensions driving their own sessions is
 supported behavior, not an anomaly. `attention` after settle is cleared by the next
-prompt or by the UI acknowledging it.
+prompt or by `acknowledge()` (which `switchTo` counts as).
 
 ### Events
 

@@ -233,4 +233,28 @@ describe("SessionHost", () => {
 		expect(forked.getSessionConfig()).toEqual(session.runtime.session.sessionManager.getSessionConfig());
 		expect(forked.getHeader()?.owner).toEqual({ kind: "session", sessionId: "parent-1" });
 	});
+
+	it("exposes ctx.sessions, attributing spawned sessions to the bound session", async () => {
+		const { host, sessionDir } = await createHost();
+		const parent = await host.create({ sessionDir, sessionId: "parent" });
+		await parent.runtime.session.bindExtensions({});
+		const facade = parent.runtime.session.extensionRunner.createContext().sessions;
+		if (!facade) throw new Error("the host must bind ctx.sessions");
+
+		const child = await facade.create({ sessionDir, sessionId: "child" });
+		expect(child.owner).toMatchObject({ kind: "session", sessionId: "parent" });
+
+		await facade.send(child.id, "do the work");
+		expect(host.get(child.id)?.info().status).toBe("attention");
+
+		expect(
+			facade
+				.list()
+				.map((info) => info.id)
+				.sort(),
+		).toEqual(["child", "parent"]);
+		expect(facade.get(child.id)?.id).toBe(child.id);
+		await facade.close(child.id);
+		expect(facade.get(child.id)).toBeUndefined();
+	});
 });

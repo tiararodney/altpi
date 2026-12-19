@@ -82,6 +82,22 @@ export interface OpenOptions {
 	cwdOverride?: string;
 }
 
+/**
+ * The session host surface extension contexts see as `ctx.sessions`: spawn, drive, and observe the
+ * process's sessions without reaching into core internals. `create()` attributes new sessions to
+ * the bound session as their owner.
+ */
+export interface SessionHostFacade {
+	/** Create a session owned by the bound session, and return its snapshot. */
+	create(options?: Omit<SpawnOptions, "owner">): Promise<HostedSessionInfo>;
+	send(sessionId: string, text: string, options?: PromptOptions): Promise<void>;
+	abort(sessionId: string): Promise<void>;
+	close(sessionId: string): Promise<void>;
+	list(): HostedSessionInfo[];
+	get(sessionId: string): HostedSessionInfo | undefined;
+	subscribe(listener: (event: HostEvent) => void): () => void;
+}
+
 export interface SessionHostOptions {
 	agentDir: string;
 	/** Creates the runtime (services and AgentSession) for one hosted session. */
@@ -185,6 +201,34 @@ export class SessionHost {
 		return this.activeId === id;
 	}
 
+	/**
+	 * The facade extensions of one hosted session see as `ctx.sessions`: `create()` attributes new
+	 * sessions to it as their owner.
+	 */
+	facadeFor(sessionId: string): SessionHostFacade {
+		return {
+			create: async (options = {}) => {
+				const session = await this.create({
+					...options,
+					owner: { kind: "session", sessionId, name: this.sessions.get(sessionId)?.info().name },
+				});
+				return session.info();
+			},
+			send: (id, text, options) => this.mustGet(id).prompt(text, options),
+			abort: (id) => this.mustGet(id).abort(),
+			close: (id) => this.close(id),
+			list: () => this.list(),
+			get: (id) => this.get(id)?.info(),
+			subscribe: (listener) => this.subscribe(listener),
+		};
+	}
+
+	private mustGet(id: string): HostedSession {
+		const entry = this.sessions.get(id);
+		if (!entry) throw new Error(`No hosted session "${id}".`);
+		return entry;
+	}
+
 	emit(event: HostEvent): void {
 		for (const listener of this.listeners) listener(event);
 	}
@@ -283,6 +327,7 @@ class HostedSessionImpl implements HostedSession {
 		}
 		this._runtime = runtime;
 		this.unsubscribe = runtime.session.subscribe(this.handleEvent);
+		runtime.session.bindSessions(this.host.facadeFor(this.id));
 		this.setStatus("idle");
 	}
 

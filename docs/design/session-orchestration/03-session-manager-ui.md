@@ -90,8 +90,10 @@ As built, with the remaining gaps:
 - `/sessions` (`app.session.switcher`, `alt+s`) lists hosted sessions with status, owner/identity
   badges, and unread counts; Enter switches, Esc closes, `app.session.delete` (`ctrl+d`) closes a
   session with confirmation (the file stays), `app.session.rename` (`ctrl+r`) renames it, and
-  `app.session.abort` (unbound by default) aborts its turn. `app.session.next`/`previous` (`alt+]`,
-  `alt+[`) cycle. Bracket-key parsing on real terminals is unverified.
+  `app.session.abort` (unbound by default) aborts its turn. `app.session.next`/`previous` cycle:
+  `alt+shift+right`/`alt+shift+left` are the defaults, with `alt+]`/`alt+[` as secondary bindings —
+  `alt+[` cannot parse in classic terminals (`ESC [` is the CSI sequence prefix) and bracket
+  keycaps vary by keyboard layout, so the arrows lead.
 - The footer strip appears above the footer when more than one session is hosted; the `/resume`
   picker and the switcher show owner (`↑name`) and identity badges.
 - Exit confirms when more than one session runs ("N sessions are still running") and shuts them

@@ -133,5 +133,6 @@ gate: the model gets them only via `--tools +sessions_...` or `defaultTools`):
   the owner's cursor, so push and wait never double-report. First wait starts "from now".
 - Not built yet: the planned structured `sessions_spawn` result ("what is armed"), per-child push
   routing to owners that are themselves background sessions across pi processes (XMPP bridges that),
-  and tool-level tests (the policy logic is exercised through the config unit tests and the host
-  suites; the extension layer needs a tool-execution harness).
+  and cross-process push (the XMPP bridge covers that). The tool surface, policy, push, and wait
+  cursor are unit-tested in `test/sessions-extension.test.ts` against a captured `pi` and a facade
+  test double.

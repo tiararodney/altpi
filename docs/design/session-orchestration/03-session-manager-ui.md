@@ -86,8 +86,10 @@ As built, with the remaining gaps:
   becomes active (`gated-ui-context.ts`). Visual setters (widgets, footer, status, editor text,
   autocomplete, custom editor) defer the same way; `onTerminalInput` stays subscribed but silent
   while background and `getEditorText` answers empty. The gate is unit-tested in
-  `test/gated-ui-context.test.ts`. Switching is blocked while a modal dialog is open
-  ("answer it first"); making a dialog follow its session remains future work.
+  `test/gated-ui-context.test.ts`. Prompts follow their session: `suspend()` dismisses the open
+  `select`/`confirm`/`input` dialogs and re-queues them for the session's return (their callers
+  keep waiting). `editor` and `custom` dialogs cannot be dismissed programmatically, so switching
+  stays blocked while one of those is open.
 - `/sessions` (`app.session.switcher`, `alt+s`) lists hosted sessions with status, owner/identity
   badges, and unread counts; Enter switches, Esc closes, `app.session.delete` (`ctrl+d`) closes a
   session with confirmation (the file stays), `app.session.rename` (`ctrl+r`) renames it, and

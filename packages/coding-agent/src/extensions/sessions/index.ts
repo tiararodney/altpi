@@ -10,6 +10,7 @@ import type { AgentToolResult, ExtensionAPI, ExtensionToolContext } from "../../
 import { createCustomMessage } from "../../core/messages.ts";
 import { mergeSessionConfigs, type SessionConfig } from "../../core/session-config.ts";
 import type { HostEvent, HostedSessionInfo, SessionHostFacade } from "../../core/session-host.ts";
+import { shortSessionId } from "../../core/session-host.ts";
 
 function requireSessions(ctx: ExtensionToolContext): SessionHostFacade {
 	if (!ctx.sessions) throw new Error("This session runs without a session host (single-session mode).");
@@ -75,7 +76,7 @@ export default function sessionsExtension(pi: ExtensionAPI): void {
 			pi.sendMessage(
 				createCustomMessage(
 					"sessions",
-					`${info.name ?? info.id.slice(0, 8)} (${info.status}): ${event.reason}`,
+					`${info.name ?? shortSessionId(info.id)} (${info.status}): ${event.reason}`,
 					true,
 					{ sessionId: event.sessionId, reason: event.reason },
 					new Date().toISOString(),

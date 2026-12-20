@@ -5,6 +5,7 @@
 
 import { type Component, truncateToWidth } from "@earendil-works/pi-tui";
 import type { HostedSessionInfo, HostedSessionStatus } from "../../../core/session-host.ts";
+import { shortSessionId } from "../../../core/session-host.ts";
 import { theme } from "../theme/theme.ts";
 
 const STATUS_MARKERS: Record<HostedSessionStatus, string> = {
@@ -29,7 +30,7 @@ export class SessionStripComponent implements Component {
 		if (sessions.length < 2) return [];
 		const currentId = this.getCurrentId();
 		const parts = sessions.map((session) => {
-			const name = session.name ?? session.id.slice(0, 8);
+			const name = session.name ?? shortSessionId(session.id);
 			const unread = session.unreadCount > 0 ? `(${session.unreadCount})` : "";
 			const text = `${STATUS_MARKERS[session.status]} ${name}${unread}`;
 			return session.id === currentId ? theme.fg("accent", `[${text}]`) : theme.fg("dim", ` ${text} `);

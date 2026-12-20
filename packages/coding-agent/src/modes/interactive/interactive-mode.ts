@@ -781,6 +781,9 @@ export class InteractiveMode {
 		this.host = options.sessionHost;
 		this.host.adopt(runtimeHost);
 		this.host.setProjectTrustContextFactory((cwd) => this.createProjectTrustContext(cwd));
+		// A session whose stored cwd is missing continues in the current session's cwd, like the
+		// wrapper's replacement flows did.
+		this.host.setCurrentCwd(() => this.sessionManager.getCwd());
 		setCapabilityOverrides(this.settingsManager.getTerminalCapabilityOverrides());
 		const tuiMode = options.tuiMode ?? this.settingsManager.getTuiMode();
 		this.options = { ...options, tuiMode };
@@ -6354,6 +6357,8 @@ export class InteractiveMode {
 			const entry = await this.host.open(sessionPath, {
 				sessionDir: this.sessionManager.getCustomSessionDir(),
 			});
+			// Resuming the session already on screen: nothing switches.
+			if (entry.runtime === this.runtimeHost) return { cancelled: false };
 			const result = await this.switchToHostedSession(entry, options?.withSession);
 			if (result.cancelled) {
 				return result;
@@ -6364,16 +6369,30 @@ export class InteractiveMode {
 			if (error instanceof MissingSessionCwdError) {
 				switch (await this.promptForMissingSessionCwd(error)) {
 					case "continue": {
-						const entry = await this.host.open(sessionPath, {
-							sessionDir: this.sessionManager.getCustomSessionDir(),
-							cwdOverride: error.issue.fallbackCwd,
-						});
-						const result = await this.switchToHostedSession(entry, options?.withSession);
-						if (!result.cancelled) this.showStatus(`Resumed session in ${error.issue.fallbackCwd}`);
-						return result;
+						try {
+							const entry = await this.host.open(sessionPath, {
+								sessionDir: this.sessionManager.getCustomSessionDir(),
+								cwdOverride: error.issue.fallbackCwd,
+							});
+							const result = await this.switchToHostedSession(entry, options?.withSession);
+							if (!result.cancelled) this.showStatus(`Resumed session in ${error.issue.fallbackCwd}`);
+							return result;
+						} catch (retryError) {
+							this.showError(
+								`Failed to resume session: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
+							);
+							return { cancelled: true };
+						}
 					}
 					case "fork":
-						return this.switchToForkedSession(sessionPath, error.issue.fallbackCwd, options);
+						try {
+							return await this.switchToForkedSession(sessionPath, error.issue.fallbackCwd, options);
+						} catch (retryError) {
+							this.showError(
+								`Failed to fork session: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
+							);
+							return { cancelled: true };
+						}
 					case undefined:
 						this.showStatus("Resume cancelled");
 						return { cancelled: true };
@@ -7296,13 +7315,25 @@ export class InteractiveMode {
 			if (error instanceof MissingSessionCwdError) {
 				switch (await this.promptForMissingSessionCwd(error)) {
 					case "continue": {
-						await this.importToHostedSession(inputPath, error.issue.fallbackCwd);
-						this.showStatus(`Session imported from: ${inputPath}`);
+						try {
+							await this.importToHostedSession(inputPath, error.issue.fallbackCwd);
+							this.showStatus(`Session imported from: ${inputPath}`);
+						} catch (retryError) {
+							this.showError(
+								`Failed to import session: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
+							);
+						}
 						return;
 					}
 					case "fork": {
-						const result = await this.switchToForkedSession(inputPath, error.issue.fallbackCwd);
-						if (result.cancelled) this.showStatus("Import cancelled");
+						try {
+							const result = await this.switchToForkedSession(inputPath, error.issue.fallbackCwd);
+							if (result.cancelled) this.showStatus("Import cancelled");
+						} catch (retryError) {
+							this.showError(
+								`Failed to import session: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
+							);
+						}
 						return;
 					}
 					case undefined:

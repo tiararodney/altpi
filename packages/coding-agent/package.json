@@ -89,10 +89,14 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/earendil-works/pi.git",
+		"url": "git+https://github.com/TiaraRodney/pi.git",
 		"directory": "packages/coding-agent"
 	},
 	"engines": {
 		"node": ">=22.19.0"
-	}
+	},
+	"contributors": [
+		"Tiara Rodney"
+	],
+	"homepage": "https://github.com/TiaraRodney/pi#readme"
 }

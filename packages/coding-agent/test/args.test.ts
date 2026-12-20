@@ -252,6 +252,28 @@ describe("parseArgs", () => {
 		});
 	});
 
+	describe("--session-mcp-config and --session-extensions flags", () => {
+		test("parses both flags, repeatable", () => {
+			const result = parseArgs([
+				"--session-mcp-config",
+				"a.json",
+				"--session-extensions",
+				"./x.ts",
+				"--session-mcp-config",
+				"b.json",
+				"--session-extensions",
+				"./y.ts",
+			]);
+			expect(result.sessionMcpConfig).toEqual(["a.json", "b.json"]);
+			expect(result.sessionExtensions).toEqual(["./x.ts", "./y.ts"]);
+		});
+
+		test("does not repeat them in resumeFlags: the session header carries them", () => {
+			const result = parseArgs(["--session-mcp-config", "a.json", "--session-extensions", "./x.ts"]);
+			expect(result.resumeFlags).toEqual([]);
+		});
+	});
+
 	describe("--extension flag", () => {
 		test("parses single --extension", () => {
 			const result = parseArgs(["--extension", "./my-extension.ts"]);

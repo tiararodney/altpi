@@ -89,7 +89,8 @@ export interface McpExtensionOptions {
 	openUrl?: (url: string) => void;
 	/**
 	 * Saves `/mcp` changes to the server's config file: its project `override` when set, else its
-	 * `source`. Defaults to editing that `mcp.json`.
+	 * `source`. Defaults to editing that `mcp.json`. Session-scope changes go to the session header
+	 * instead and never reach this callback.
 	 */
 	updateConfig?: (entry: McpServerEntry, patch: McpServerConfigPatch) => void;
 	/**
@@ -308,6 +309,13 @@ function describeTransport(entry: McpServerEntry): string {
 	const { config } = entry;
 	if ("url" in config) return config.url;
 	return [config.command, ...(config.args ?? [])].join(" ");
+}
+
+/** Where the server's effective settings are saved, for `/mcp` lists. */
+function describeConfigSource(entry: McpServerEntry): string {
+	if (entry.scope === "session") return "session config";
+	if (entry.override) return `${entry.scope ?? "global"}, project override`;
+	return entry.scope ?? entry.source;
 }
 
 const MCP_USAGE = "Usage: /mcp, /mcp login [server], /mcp logout [server], /mcp reconnect [server]";
@@ -729,21 +737,46 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			);
 		};
 
+		/** The layer a `/mcp` change saves to: the server's own, a project override, or the session config. */
+		type SaveTarget = "own" | "project" | "session";
+
 		/**
-		 * Save a config change; returns an error message when the file could not be updated. Changes to
-		 * registered servers only apply to the current session. `inProject` adds a project override.
+		 * Save a config change; returns an error message when it could not be saved. `target` picks the
+		 * layer: the server's own definition (`"own"`), a project override, or a session override (the
+		 * session header's config). Changes to registered servers only apply to the current session.
 		 */
-		const saveConfig = (server: McpServer, patch: McpServerConfigPatch, inProject = false): string | undefined => {
-			const override = inProject ? projectConfig : server.entry.override;
-			const entry = override ? { ...server.entry, override } : server.entry;
-			if (entry.scope !== "extension") {
+		const saveConfig = (
+			ctx: ExtensionContext,
+			server: McpServer,
+			patch: McpServerConfigPatch,
+			target: SaveTarget,
+		): string | undefined => {
+			const entry = server.entry;
+			if (target === "session" || (target === "own" && entry.scope === "session")) {
+				const sessionFile = ctx.sessionManager.getSessionFile();
 				try {
-					updateConfig(entry, patch);
+					ctx.sessionManager.patchMcpServerConfig(entry.name, patch, { override: entry.scope !== "session" });
 				} catch (error) {
-					return `Could not update ${entry.override ?? entry.source}: ${errorMessage(error)}`;
+					return `Could not update ${sessionFile ?? "the session config"}: ${errorMessage(error)}`;
+				}
+				server.entry = {
+					...entry,
+					config: { ...entry.config, ...patch },
+					scope: "session",
+					override: entry.scope === "session" ? entry.override : sessionFile,
+				};
+				return undefined;
+			}
+			const override = target === "project" ? projectConfig : entry.override;
+			const fileEntry = override ? { ...entry, override } : entry;
+			if (fileEntry.scope !== "extension") {
+				try {
+					updateConfig(fileEntry, patch);
+				} catch (error) {
+					return `Could not update ${fileEntry.override ?? fileEntry.source}: ${errorMessage(error)}`;
 				}
 			}
-			server.entry = { ...entry, config: { ...entry.config, ...patch } };
+			server.entry = { ...fileEntry, config: { ...fileEntry.config, ...patch } };
 			return undefined;
 		};
 
@@ -817,11 +850,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 
 		/** Returns an error message when the config could not be saved; connection errors show in the state. */
 		const setEnabled = async (
+			ctx: ExtensionContext,
 			server: McpServer,
 			enabled: boolean,
-			inProject = false,
+			target: SaveTarget,
 		): Promise<string | undefined> => {
-			const failed = saveConfig(server, { enabled }, inProject);
+			const failed = saveConfig(ctx, server, { enabled }, target);
 			if (failed) return failed;
 			if (!enabled) {
 				const connection = server.connection;
@@ -846,8 +880,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			return undefined;
 		};
 
-		const setExposure = (server: McpServer, exposure: McpExposure): string | undefined => {
-			const failed = saveConfig(server, { exposure });
+		const setExposure = (ctx: ExtensionContext, server: McpServer, exposure: McpExposure): string | undefined => {
+			const failed = saveConfig(ctx, server, { exposure }, "own");
 			if (failed) return failed;
 			if (server.connection?.state === "connected") registerTools(server.connection);
 			syncResourceTools();
@@ -881,7 +915,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				.map((server) => ({
 					value: server.entry.name,
 					label: server.entry.name,
-					description: `${describeState(server)} · ${exposureOf(server.entry)} · ${server.entry.override ? "global, project override" : (server.entry.scope ?? server.entry.source)}`,
+					description: `${describeState(server)} · ${exposureOf(server.entry)} · ${describeConfigSource(server.entry)}`,
 				})),
 			empty: `No MCP servers configured. Add them to ${resolve(getAgentDir(), "mcp.json")} or .pi/mcp.json.`,
 			confirmLabel: "manage",
@@ -903,19 +937,28 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const saved =
 				entry.scope === "extension"
 					? "for this session"
-					: entry.override
-						? "saved to the project mcp.json"
-						: entry.scope
-							? `saved to the ${entry.scope} mcp.json`
-							: "saved to mcp.json";
+					: entry.scope === "session"
+						? "saved to the session config"
+						: entry.override
+							? "saved to the project mcp.json"
+							: entry.scope
+								? `saved to the ${entry.scope} mcp.json`
+								: "saved to mcp.json";
 			// Global servers without an override can be turned on or off for the trusted project alone.
 			const inProject = entry.scope === "global" && !entry.override && projectConfig !== undefined;
 			const inProjectSaved = "saved to the project mcp.json";
+			// Any server can be turned on or off for this session alone: the session layer wins over the
+			// files below it.
+			const inSession = entry.scope !== "session" && entry.scope !== "extension";
+			const inSessionSaved = "saved to the session config";
 			const items: SelectItem[] = [];
 			if (!isEnabled(server)) {
 				items.push({ value: "enable", label: "Enable", description: saved });
 				if (inProject) {
 					items.push({ value: "enable-project", label: "Enable in this project", description: inProjectSaved });
+				}
+				if (inSession) {
+					items.push({ value: "enable-session", label: "Enable in this session", description: inSessionSaved });
 				}
 			} else {
 				const state = connection?.state;
@@ -935,11 +978,14 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				if (inProject) {
 					items.push({ value: "disable-project", label: "Disable in this project", description: inProjectSaved });
 				}
+				if (inSession) {
+					items.push({ value: "disable-session", label: "Disable in this session", description: inSessionSaved });
+				}
 			}
 			const details = [
 				describeTransport(entry),
 				`${entry.scope ?? "config"}: ${entry.source}`,
-				...(entry.override ? [`project override: ${entry.override}`] : []),
+				...(entry.override ? [`override: ${entry.override}`] : []),
 				`State: ${describeState(server, false)}`,
 			];
 			const error = [server.message, connection?.state === "connected" ? undefined : connection?.error]
@@ -977,14 +1023,20 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			}));
 		};
 
-		const chooseExposure = async (ui: McpUi, server: McpServer): Promise<string | undefined> => {
+		const chooseExposure = async (
+			ctx: ExtensionContext,
+			ui: McpUi,
+			server: McpServer,
+		): Promise<string | undefined> => {
 			const current = exposureOf(server.entry);
 			const choice = await ui.menu(() => ({
 				title: `Exposure of ${server.entry.name}`,
 				details:
 					server.entry.scope === "extension"
 						? `Applies to this session; the server is registered by ${server.entry.source}.`
-						: `Saved to ${server.entry.override ?? server.entry.source}.`,
+						: server.entry.scope === "session"
+							? "Saved to the session config."
+							: `Saved to ${server.entry.override ?? server.entry.source}.`,
 				items: (Object.keys(EXPOSURE_DESCRIPTIONS) as (keyof typeof EXPOSURE_DESCRIPTIONS)[]).map((exposure) => ({
 					value: exposure,
 					label: `${exposure === current ? "✓ " : "  "}${exposure}`,
@@ -995,7 +1047,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				cancelLabel: "back",
 			}));
 			if (!choice || choice === current) return undefined;
-			return setExposure(server, choice as McpExposure);
+			return setExposure(ctx, server, choice as McpExposure);
 		};
 
 		/** Sign in with the manager view's sign-in screen, which shows the URL with a copy key and cancels with Esc. */
@@ -1061,14 +1113,21 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					await showTools(ui, server);
 					break;
 				case "exposure":
-					message = await chooseExposure(ui, server);
+					message = await chooseExposure(ctx, ui, server);
 					break;
 				case "enable":
 				case "disable":
 				case "enable-project":
-				case "disable-project": {
+				case "disable-project":
+				case "enable-session":
+				case "disable-session": {
 					const enable = action.startsWith("enable");
-					runInBackground(ctx, server, () => setEnabled(server, enable, action.endsWith("-project")));
+					const target: SaveTarget = action.endsWith("-project")
+						? "project"
+						: action.endsWith("-session")
+							? "session"
+							: "own";
+					runInBackground(ctx, server, () => setEnabled(ctx, server, enable, target));
 					break;
 				}
 			}
@@ -1439,7 +1498,13 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 }
 
 function defaultLoadConfig(ctx: ExtensionContext): LoadedMcpConfig {
-	return loadMcpConfig({ agentDir: getAgentDir(), cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
+	return loadMcpConfig({
+		agentDir: getAgentDir(),
+		cwd: ctx.cwd,
+		projectTrusted: ctx.isProjectTrusted(),
+		sessionConfig: ctx.sessionManager.getSessionConfig(),
+		sessionFile: ctx.sessionManager.getSessionFile(),
+	});
 }
 
 export default createMcpExtension();

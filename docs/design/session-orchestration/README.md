@@ -21,8 +21,9 @@ The user can open `/sessions`, switch to B, watch it, and take over.
 
 A planned deployment maps pi sessions onto user agents one-to-one: pi session <-> user <-> host,
 with at most one session per user at a time. A user is a self-directed agent with its own
-environment (filesystem and bash tools cascaded to its host through a proxy extension) that talks
-over XMPP; the chat transcript is mostly observational. Consequences folded into the slices:
+environment (filesystem and bash tools cascaded to its host through `@tiararodney/pi-althost`, the
+alternative-host extension package built on the harness-tool-proxy) that talks over XMPP; the chat
+transcript is mostly observational. Consequences folded into the slices:
 
 - The header's `identity` (e.g. `user:bob@host-a`) is who a session IS; `owner` stays provenance
   (who spawned it). Identities are unique and not copied by fork or clone: a copy is not the same

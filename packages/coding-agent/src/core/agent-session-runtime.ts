@@ -58,6 +58,62 @@ export type CreateAgentSessionRuntimeFactory = (options: {
 /**
  * Thrown when /import references a JSONL file path that does not exist.
  */
+/**
+ * Copy a JSONL session into the session directory and open it, dropping the copy again when the
+ * session's working directory cannot be resolved so a retry leaves no stray file. `confirm` runs
+ * after the destination is known and before the copy; returning false cancels. The imported config
+ * is marked unconfirmed (see `SessionConfig.trusted`).
+ */
+export async function importSessionFile(
+	inputPath: string,
+	options: {
+		sessionDir: string;
+		/** The effective cwd of the importing session, for the missing-cwd comparison. */
+		currentCwd: string;
+		customSessionDir?: string;
+		cwdOverride?: string;
+		confirm?: (destinationPath: string) => Promise<boolean>;
+	},
+): Promise<{ cancelled: boolean; sessionManager?: SessionManager }> {
+	const resolvedPath = resolvePath(inputPath);
+	if (!existsSync(resolvedPath)) {
+		throw new SessionImportFileNotFoundError(resolvedPath);
+	}
+	const sessionDir = options.sessionDir;
+	if (!existsSync(sessionDir)) {
+		mkdirSync(sessionDir, { recursive: true });
+	}
+
+	let destinationPath = join(sessionDir, basename(resolvedPath));
+	const sourceAlreadyStored = pathsEqual(destinationPath, resolvedPath);
+	if (!sourceAlreadyStored) {
+		const { name, ext } = parse(destinationPath);
+		let suffix = 1;
+		while (existsSync(destinationPath)) {
+			destinationPath = join(sessionDir, `${name}-${suffix++}${ext}`);
+		}
+	}
+	if (options.confirm && !(await options.confirm(destinationPath))) {
+		return { cancelled: true };
+	}
+
+	if (!sourceAlreadyStored) {
+		copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
+	}
+
+	const sessionManager = SessionManager.open(destinationPath, options.customSessionDir, options.cwdOverride);
+	try {
+		assertSessionCwdExists(sessionManager, options.currentCwd);
+	} catch (error) {
+		// The import did not happen; drop the copy so a retry with a cwd override or a fork leaves no stray file.
+		if (!sourceAlreadyStored) rmSync(destinationPath, { force: true });
+		throw error;
+	}
+	// A file that arrived from elsewhere carries unconfirmed config (see `SessionConfig.trusted`).
+	sessionManager.setSessionConfig(markSessionConfigUnconfirmed(sessionManager.getSessionConfig()));
+	return { cancelled: false, sessionManager };
+}
+
 export class SessionImportFileNotFoundError extends Error {
 	readonly filePath: string;
 
@@ -77,6 +133,28 @@ function extractUserMessageText(content: string | Array<{ type: string; text?: s
 		.filter((part): part is { type: "text"; text: string } => part.type === "text" && typeof part.text === "string")
 		.map((part) => part.text)
 		.join("");
+}
+
+/**
+ * Where a fork branches, and what the editor should say afterwards: the parent of a user message
+ * (`"before"`, with the message text for re-editing) or the entry itself (`"at"`).
+ */
+export function resolveForkTarget(
+	sessionManager: SessionManager,
+	entryId: string,
+	position: "before" | "at",
+): { targetLeafId: string | null; selectedText?: string } {
+	const selectedEntry = sessionManager.getEntry(entryId);
+	if (!selectedEntry) {
+		throw new Error("Invalid entry ID for forking");
+	}
+	if (position === "at") {
+		return { targetLeafId: selectedEntry.id };
+	}
+	if (selectedEntry.type !== "message" || selectedEntry.message.role !== "user") {
+		throw new Error("Invalid entry ID for forking");
+	}
+	return { targetLeafId: selectedEntry.parentId, selectedText: extractUserMessageText(selectedEntry.message.content) };
 }
 
 /**
@@ -318,20 +396,9 @@ export class AgentSessionRuntime {
 		let targetLeafId: string | null;
 		let selectedText: string | undefined;
 
-		const selectedEntry = this.session.sessionManager.getEntry(entryId);
-		if (!selectedEntry) {
-			throw new Error("Invalid entry ID for forking");
-		}
-
-		if (position === "at") {
-			targetLeafId = selectedEntry.id;
-		} else {
-			if (selectedEntry.type !== "message" || selectedEntry.message.role !== "user") {
-				throw new Error("Invalid entry ID for forking");
-			}
-			targetLeafId = selectedEntry.parentId;
-			selectedText = extractUserMessageText(selectedEntry.message.content);
-		}
+		const forked = resolveForkTarget(this.session.sessionManager, entryId, position);
+		targetLeafId = forked.targetLeafId;
+		selectedText = forked.selectedText;
 
 		const previousSessionFile = this.session.sessionFile;
 		if (this.session.sessionManager.isPersisted()) {
@@ -405,49 +472,18 @@ export class AgentSessionRuntime {
 	 * @throws {MissingSessionCwdError} When the imported session cwd cannot be resolved and no override is provided.
 	 */
 	async importFromJsonl(inputPath: string, cwdOverride?: string): Promise<{ cancelled: boolean }> {
-		const resolvedPath = resolvePath(inputPath);
-		if (!existsSync(resolvedPath)) {
-			throw new SessionImportFileNotFoundError(resolvedPath);
-		}
-
-		const sessionDir = this.session.sessionManager.getSessionDir();
-		if (!existsSync(sessionDir)) {
-			mkdirSync(sessionDir, { recursive: true });
-		}
-
-		let destinationPath = join(sessionDir, basename(resolvedPath));
-		const sourceAlreadyStored = pathsEqual(destinationPath, resolvedPath);
-		if (!sourceAlreadyStored) {
-			const { name, ext } = parse(destinationPath);
-			let suffix = 1;
-			while (existsSync(destinationPath)) {
-				destinationPath = join(sessionDir, `${name}-${suffix++}${ext}`);
-			}
-		}
-		const beforeResult = await this.emitBeforeSwitch("resume", destinationPath);
-		if (beforeResult.cancelled) {
-			return beforeResult;
-		}
-
-		const previousSessionFile = this.session.sessionFile;
-		if (!sourceAlreadyStored) {
-			copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
-		}
-
-		const sessionManager = SessionManager.open(
-			destinationPath,
-			this.session.sessionManager.getCustomSessionDir(),
+		const imported = await importSessionFile(inputPath, {
+			sessionDir: this.session.sessionManager.getSessionDir(),
+			currentCwd: this.cwd,
+			customSessionDir: this.session.sessionManager.getCustomSessionDir(),
 			cwdOverride,
-		);
-		try {
-			assertSessionCwdExists(sessionManager, this.cwd);
-		} catch (error) {
-			// The import did not happen; drop the copy so a retry with a cwd override or a fork leaves no stray file.
-			if (!sourceAlreadyStored) rmSync(destinationPath, { force: true });
-			throw error;
+			confirm: async (destinationPath) => !(await this.emitBeforeSwitch("resume", destinationPath)).cancelled,
+		});
+		if (imported.cancelled || !imported.sessionManager) {
+			return { cancelled: true };
 		}
-		// A file that arrived from elsewhere carries unconfirmed config (see `SessionConfig.trusted`).
-		sessionManager.setSessionConfig(markSessionConfigUnconfirmed(sessionManager.getSessionConfig()));
+		const sessionManager = imported.sessionManager;
+		const previousSessionFile = this.session.sessionFile;
 		await this.teardownCurrent("resume", sessionManager.getSessionFile());
 		this.apply(
 			await this.createRuntime({
@@ -493,6 +529,7 @@ export async function createAgentSessionRuntime(
 		sessionManager: SessionManager;
 		sessionStartEvent?: SessionStartEvent;
 		sessionOptions?: RuntimeSessionOptions;
+		projectTrustContext?: ProjectTrustContext;
 	},
 ): Promise<AgentSessionRuntime> {
 	assertSessionCwdExists(options.sessionManager, options.cwd);

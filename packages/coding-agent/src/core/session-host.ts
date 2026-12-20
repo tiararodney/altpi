@@ -18,7 +18,7 @@ import {
 	createAgentSessionRuntime,
 	type RuntimeSessionOptions,
 } from "./agent-session-runtime.ts";
-import type { SessionStartEvent } from "./extensions/index.ts";
+import type { ProjectTrustContext, SessionStartEvent } from "./extensions/index.ts";
 import type { SessionConfig } from "./session-config.ts";
 import { SessionManager, type SessionOwner } from "./session-manager.ts";
 import { getResourcePathKey } from "./source-info.ts";
@@ -29,7 +29,7 @@ export type HostedSessionStatus = "starting" | "running" | "idle" | "attention" 
  * Why a session needs the user or its owner: it settled after a turn ("finished, your move"), a
  * confirmation or input prompt is pending, its owner closed, or it failed to start.
  */
-export type AttentionReason = "settled" | "prompt" | "orphaned" | "failed";
+export type AttentionReason = "settled" | "prompt" | "notice" | "orphaned" | "failed";
 
 export type HostEvent =
 	| { sessionId: string; kind: "status_changed"; from: HostedSessionStatus; to: HostedSessionStatus }
@@ -108,11 +108,14 @@ export interface SessionHostOptions {
 	agentDir: string;
 	/** Creates the runtime (services and AgentSession) for one hosted session. */
 	createRuntime: CreateAgentSessionRuntimeFactory;
+	/** Project trust prompt for spawned sessions, from the app that owns the UI. */
+	projectTrustContextFactory?: (cwd: string) => ProjectTrustContext;
 }
 
 export class SessionHost {
 	private readonly agentDir: string;
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
+	private projectTrustContextFactory: ((cwd: string) => ProjectTrustContext) | undefined;
 	private readonly sessions = new Map<string, HostedSessionImpl>();
 	private readonly idsByFile = new Map<string, string>();
 	private readonly idsByIdentity = new Map<string, string>();
@@ -122,6 +125,30 @@ export class SessionHost {
 	constructor(options: SessionHostOptions) {
 		this.agentDir = resolvePath(options.agentDir);
 		this.createRuntime = options.createRuntime;
+		this.projectTrustContextFactory = options.projectTrustContextFactory;
+	}
+
+	/** Set the project trust prompt for spawned sessions, from the app that owns the UI. */
+	setProjectTrustContextFactory(factory: (cwd: string) => ProjectTrustContext): void {
+		this.projectTrustContextFactory = factory;
+	}
+
+	/**
+	 * Register an existing runtime as a hosted session, for a session the app started before the
+	 * host existed (the startup session). Closing it later disposes the runtime.
+	 */
+	adopt(runtime: AgentSessionRuntime): HostedSession {
+		// A wrapper-internal replacement (/fork, /import) left an entry of this runtime stale; the
+		// session it knew is gone (its session_shutdown fired), so drop it before registering.
+		for (const entry of [...this.sessions.values()]) {
+			if (entry.servesRuntime(runtime)) this.unregister(entry);
+		}
+		const id = runtime.session.sessionManager.getSessionId();
+		const existing = this.sessions.get(id);
+		if (existing) return existing;
+		const entry = this.register(runtime.session.sessionManager);
+		entry.attach(runtime);
+		return entry;
 	}
 
 	/**
@@ -192,16 +219,21 @@ export class SessionHost {
 	async close(id: string): Promise<void> {
 		const entry = this.sessions.get(id);
 		if (!entry) return;
-		this.sessions.delete(id);
-		const file = entry.info().sessionFile;
-		if (file && this.idsByFile.get(getResourcePathKey(file)) === id) this.idsByFile.delete(getResourcePathKey(file));
-		const identity = entry.info().identity;
-		if (identity && this.idsByIdentity.get(identity) === id) this.idsByIdentity.delete(identity);
-		if (this.activeId === id) this.activeId = undefined;
+		this.unregister(entry);
 		await entry.dispose();
 		for (const other of this.sessions.values()) {
 			if (other.info().owner?.sessionId === id) other.markOrphaned();
 		}
+	}
+
+	private unregister(entry: HostedSessionImpl): void {
+		this.sessions.delete(entry.id);
+		const file = entry.info().sessionFile;
+		if (file && this.idsByFile.get(getResourcePathKey(file)) === entry.id)
+			this.idsByFile.delete(getResourcePathKey(file));
+		const identity = entry.info().identity;
+		if (identity && this.idsByIdentity.get(identity) === entry.id) this.idsByIdentity.delete(identity);
+		if (this.activeId === entry.id) this.activeId = undefined;
 	}
 
 	/** Close every hosted session. */
@@ -288,13 +320,7 @@ export class SessionHost {
 		sessionManager: SessionManager,
 		options: { sessionStartEvent?: SessionStartEvent; sessionOptions?: RuntimeSessionOptions },
 	): Promise<HostedSession> {
-		const id = sessionManager.getSessionId();
-		const entry = new HostedSessionImpl(this, id, sessionManager);
-		this.sessions.set(id, entry);
-		const identity = sessionManager.getHeader()?.identity;
-		if (identity) this.idsByIdentity.set(identity, id);
-		const file = sessionManager.getSessionFile();
-		if (file) this.idsByFile.set(getResourcePathKey(file), id);
+		const entry = this.register(sessionManager);
 		try {
 			const runtime = await createAgentSessionRuntime(this.createRuntime, {
 				cwd: sessionManager.getCwd(),
@@ -302,12 +328,26 @@ export class SessionHost {
 				sessionManager,
 				sessionStartEvent: options.sessionStartEvent,
 				sessionOptions: options.sessionOptions,
+				projectTrustContext: this.projectTrustContextFactory?.(sessionManager.getCwd()),
 			});
 			entry.attach(runtime);
 		} catch (error) {
 			entry.fail(error);
+			// A failed spawn leaves no live session; drop it so its file and identity stay acquirable.
+			this.unregister(entry);
 			throw error;
 		}
+		return entry;
+	}
+
+	private register(sessionManager: SessionManager): HostedSessionImpl {
+		const id = sessionManager.getSessionId();
+		const entry = new HostedSessionImpl(this, id, sessionManager);
+		this.sessions.set(id, entry);
+		const identity = sessionManager.getHeader()?.identity;
+		if (identity) this.idsByIdentity.set(identity, id);
+		const file = sessionManager.getSessionFile();
+		if (file) this.idsByFile.set(getResourcePathKey(file), id);
 		return entry;
 	}
 }
@@ -332,6 +372,11 @@ class HostedSessionImpl implements HostedSession {
 	get runtime(): AgentSessionRuntime {
 		if (!this._runtime) throw new Error(`Session ${this.id} is still starting.`);
 		return this._runtime;
+	}
+
+	/** Whether this entry still wraps the given runtime. */
+	servesRuntime(runtime: AgentSessionRuntime): boolean {
+		return this._runtime === runtime;
 	}
 
 	info(): HostedSessionInfo {
@@ -382,7 +427,8 @@ class HostedSessionImpl implements HostedSession {
 		this._runtime = runtime;
 		this.unsubscribe = runtime.session.subscribe(this.handleEvent);
 		runtime.session.bindSessions(this.host.facadeFor(this.id));
-		this.setStatus("idle");
+		// An adopted session may already be mid-turn when the host registers it.
+		this.setStatus(runtime.session.isIdle ? "idle" : "running");
 	}
 
 	fail(error: unknown): void {

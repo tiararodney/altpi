@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	type CreateAgentSessionRuntimeFactory,
 	createAgentSessionFromServices,
+	createAgentSessionRuntime,
 	createAgentSessionServices,
 	type RuntimeSessionOptions,
 } from "../src/core/agent-session-runtime.ts";
@@ -101,7 +102,7 @@ describe("SessionHost", () => {
 			if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
 		});
 
-		return { host, faux, tempDir, sessionDir, factoryCalls };
+		return { host, faux, tempDir, sessionDir, factoryCalls, createRuntime };
 	}
 
 	it("spawns a session with its config and owner in the header, and passes spawn options to the factory", async () => {
@@ -232,6 +233,23 @@ describe("SessionHost", () => {
 		const forked = SessionManager.forkFrom(file as string, tempDir, join(tempDir, "forked"));
 		expect(forked.getSessionConfig()).toEqual(session.runtime.session.sessionManager.getSessionConfig());
 		expect(forked.getHeader()?.owner).toEqual({ kind: "session", sessionId: "parent-1" });
+	});
+
+	it("adopts a runtime the app started before the host existed", async () => {
+		const { host, createRuntime, sessionDir, tempDir } = await createHost();
+		const runtime = await createAgentSessionRuntime(createRuntime, {
+			cwd: tempDir,
+			agentDir: tempDir,
+			sessionManager: SessionManager.create(tempDir, sessionDir),
+		});
+		const adopted = host.adopt(runtime);
+		expect(host.get(adopted.id)).toBe(adopted);
+
+		await adopted.runtime.session.bindExtensions({});
+		await adopted.prompt("hello");
+		expect(adopted.info().status).toBe("attention");
+
+		expect(host.adopt(runtime).id).toBe(adopted.id);
 	});
 
 	it("acquire is get-or-create by identity, reopening the identity's file after close", async () => {

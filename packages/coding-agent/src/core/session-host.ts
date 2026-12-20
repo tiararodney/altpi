@@ -26,6 +26,14 @@ import { getResourcePathKey } from "./source-info.ts";
 export type HostedSessionStatus = "starting" | "running" | "idle" | "attention" | "error";
 
 /**
+ * Short display id: the id's tail. Session ids are uuidv7 (time-ordered), so heads collide for
+ * sessions created in the same instant while tails stay unique.
+ */
+export function shortSessionId(id: string): string {
+	return id.slice(-8);
+}
+
+/**
  * Why a session needs the user or its owner: it settled after a turn ("finished, your move"), a
  * confirmation or input prompt is pending, its owner closed, or it failed to start.
  */

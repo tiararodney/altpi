@@ -7,6 +7,7 @@
 import { type Component, type Focusable, truncateToWidth } from "@earendil-works/pi-tui";
 import type { KeybindingsManager } from "../../../core/keybindings.ts";
 import type { HostedSessionInfo, HostedSessionStatus } from "../../../core/session-host.ts";
+import { shortSessionId } from "../../../core/session-host.ts";
 import { shortenHomePath } from "../../../utils/paths.ts";
 import { theme } from "../theme/theme.ts";
 import { keyHint } from "./keybinding-hints.ts";
@@ -73,7 +74,7 @@ export class SessionSwitcherComponent implements Component, Focusable {
 		const sessions = this.getSessions();
 		const lines: string[] = [` ${theme.fg("accent", "Sessions")} ${theme.fg("muted", `(${sessions.length})`)}`];
 		for (const [index, session] of sessions.entries()) {
-			const name = session.name ?? session.id.slice(0, 8);
+			const name = session.name ?? shortSessionId(session.id);
 			const current = session.id === this.getCurrentId() ? " (current)" : "";
 			const unread = session.unreadCount > 0 ? ` · ${session.unreadCount} new` : "";
 			const identity = describeIdentity(session);
@@ -118,7 +119,7 @@ export class SessionSwitcherComponent implements Component, Focusable {
 			this.actions.onCancel();
 		} else if (this.keybindings.matches(keyData, "app.session.delete")) {
 			const selected = this.selected(sessions);
-			if (selected) this.confirmingCloseId = selected.name ?? selected.id.slice(0, 8);
+			if (selected) this.confirmingCloseId = selected.name ?? shortSessionId(selected.id);
 		} else if (this.keybindings.matches(keyData, "app.session.rename")) {
 			const selected = this.selected(sessions);
 			if (selected) this.actions.onRename(selected.id);

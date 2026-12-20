@@ -131,6 +131,7 @@ import {
 	MissingSessionCwdError,
 } from "../../core/session-cwd.ts";
 import type { HostedSession, SessionHost } from "../../core/session-host.ts";
+import { shortSessionId } from "../../core/session-host.ts";
 import {
 	type SessionEntry,
 	SessionManager,
@@ -4719,7 +4720,7 @@ export class InteractiveMode {
 		if (!options?.fromSignal) {
 			const running = this.host.list();
 			if (running.length > 1) {
-				const names = running.map((session) => `  ${session.name ?? session.id.slice(0, 8)}`).join("\n");
+				const names = running.map((session) => `  ${session.name ?? shortSessionId(session.id)}`).join("\n");
 				const confirmed = await this.showExtensionConfirm(
 					"Quit pi",
 					`${running.length} sessions are still running and will be shut down:\n${names}`,
@@ -7704,7 +7705,7 @@ export class InteractiveMode {
 		await this.switchToHostedSession(target);
 		this.dropDeferredUI(entry.runtime.session);
 		await this.host.close(currentId);
-		this.showStatus(`Closed session; now in ${target.info().name ?? target.id.slice(0, 8)}`);
+		this.showStatus(`Closed session; now in ${target.info().name ?? shortSessionId(target.id)}`);
 	}
 
 	/** Drop UI calls of a session that is closing; their callers' session is gone. */

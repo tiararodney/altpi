@@ -123,6 +123,7 @@ import { NestedToolCallRunner } from "./nested-tool-calls.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
+import type { SessionHostFacade } from "./session-host.ts";
 import {
 	type BranchSummaryEntry,
 	type CompactionEntry,
@@ -3555,6 +3556,11 @@ export class AgentSession {
 		await this._extensionRunner.emit(this._sessionStartEvent);
 		this._extensionRunner.reportUnhandledMcpServers();
 		await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
+	}
+
+	/** Bind the session host facade that extension contexts see as `ctx.sessions`. */
+	bindSessions(sessions: SessionHostFacade | undefined): void {
+		this._extensionRunner.setSessionsFacade(sessions);
 	}
 
 	private async extendResourcesFromExtensions(reason: "startup" | "reload"): Promise<void> {

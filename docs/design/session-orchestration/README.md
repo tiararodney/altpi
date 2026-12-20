@@ -17,6 +17,27 @@ Example trace: a model in session A spawns session B with `cwd: ./repo`, tools
 settles or hits a confirmation prompt, A is notified and can send B a follow-up prompt.
 The user can open `/sessions`, switch to B, watch it, and take over.
 
+## Deployment model: sessions as users
+
+A planned deployment maps pi sessions onto user agents one-to-one: pi session <-> user <-> host,
+with at most one session per user at a time. A user is a self-directed agent with its own
+environment (filesystem and bash tools cascaded to its host through a proxy extension) that talks
+over XMPP; the chat transcript is mostly observational. Consequences folded into the slices:
+
+- The header's `identity` (e.g. `user:bob@host-a`) is who a session IS; `owner` stays provenance
+  (who spawned it). Identities are unique and not copied by fork or clone: a copy is not the same
+  person.
+- `SessionHost.acquire({ identity })` is the one-session-per-user primitive: the running session,
+  else its session file, else a new one. Orchestration tools "ensure" user sessions instead of
+  spawning unbounded children, and budgets count identities.
+- The session config layer is the user's environment: proxied tools (`noTools: "builtin"` keeps
+  only extension tools), MCP servers, extensions, model. A `host` reference rides in the config
+  block's forward-compatible unknown fields until hosts become a first-class primitive.
+- `attention` and `status_changed` events are the feed an XMPP bridge routes on; the TUI is
+  observability, not the conversation surface.
+- User deployments pin `sessionDir` and key sessions by identity, so a user's session is found
+  across restarts regardless of the working directory.
+
 ## Slices
 
 | Slice | Branch | Contents |

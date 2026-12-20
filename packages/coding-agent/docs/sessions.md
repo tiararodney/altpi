@@ -21,6 +21,11 @@ for a confirmation is marked in the list and in the footer strip, and its UI pro
 you switch to it. Exiting pi asks first when other sessions are still running and shuts them all
 down.
 
+`/close` ends the current session and drops you into the most recently created other running
+session (or quits pi when it is the last one); the session file stays and `/resume` brings it
+back. The switcher (`/sessions`, `ctrl+d` on a session) closes any background session the same
+way.
+
 Each session records the working directory it was created in and never changes it. Pi runs a session in its working directory, so tools, `@path` references, project configuration, and context files resolve from there.
 
 | Entry point | Working directory |

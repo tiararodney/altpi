@@ -21,6 +21,7 @@ Extensions, prompt templates, and skills can add commands. The command menu in P
 | Command | Description |
 |---|---|
 | `/new` | Start a new session |
+| `/close` | Close this session and switch to another; quits pi when it is the last |
 | `/resume` | Resume another session |
 | `/sessions` | List and switch between running sessions |
 | `/name [name]` | Set the session display name, or show the current name when omitted |

@@ -4,8 +4,10 @@
  * active, instead of drawing over another session's view. The deferral is what flags a background
  * session as `attention`.
  *
- * Still forwarded to the shared TUI while background: `onTerminalInput` (a raw input listener),
- * `getEditorText`, `addAutocompleteProvider`, and `setEditor` (the custom editor itself).
+ * Still forwarded to the shared TUI while background: nothing. `onTerminalInput` subscriptions
+ * stay registered but receive events only while their session is on screen; `getEditorText`
+ * answers empty (the editor holds the active session's text); `addAutocompleteProvider` and
+ * `setEditor` defer with the other visual mutations.
  */
 
 import type { ExtensionUIContext } from "../../core/extensions/types.ts";
@@ -27,6 +29,8 @@ const VISUAL_METHODS: ReadonlySet<string> = new Set([
 	"setTitle",
 	"pasteToEditor",
 	"setEditorText",
+	"addAutocompleteProvider",
+	"setEditor",
 ]);
 
 export interface GatedUIContextOptions {
@@ -64,6 +68,19 @@ export function gateExtensionUIContext(ui: ExtensionUIContext, options: GatedUIC
 						call.apply(target, args);
 					});
 				};
+			}
+			if (method === "onTerminalInput") {
+				// The subscription stays live, but a background session must not see the active
+				// session's keystrokes or consume them.
+				return (handler: unknown): (() => void) => {
+					const call = value as UiMethod;
+					return call.apply(target, [
+						(data: string) => (options.isCurrent() ? (handler as UiMethod)(data) : undefined),
+					]) as () => void;
+				};
+			}
+			if (method === "getEditorText") {
+				return (): string => (options.isCurrent() ? ((value as UiMethod).apply(target, []) as string) : "");
 			}
 			return value;
 		},

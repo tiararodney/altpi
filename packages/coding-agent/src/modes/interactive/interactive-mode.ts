@@ -544,6 +544,8 @@ interface DeferredExtensionUICall {
 	kind: "prompt" | "notice";
 	/** Runs the held call and settles the promise its caller awaits. */
 	run: () => Promise<void>;
+	/** Settles the caller's promise with an error, for a session that is closing. */
+	cancel: (error: Error) => void;
 }
 
 interface ExtensionChangelogUpdate {
@@ -2948,6 +2950,7 @@ export class InteractiveMode {
 						reject(error);
 					}
 				},
+				cancel: reject,
 			});
 		});
 		this.host.get(session.sessionManager.getSessionId())?.attention(kind === "prompt" ? "prompt" : "notice");
@@ -3629,6 +3632,11 @@ export class InteractiveMode {
 			if (text === "/logout") {
 				this.showOAuthSelector("logout");
 				this.editor.setText("");
+				return;
+			}
+			if (text === "/close") {
+				this.editor.setText("");
+				await this.handleCloseCommand();
 				return;
 			}
 			if (text === "/new") {
@@ -7664,6 +7672,46 @@ export class InteractiveMode {
 		this.chatContainer.addChild(new Markdown(hotkeys.trim(), 1, 1, this.getMarkdownThemeWithSettings()));
 		this.chatContainer.addChild(new DynamicBorder());
 		this.ui.requestRender();
+	}
+
+	/**
+	 * `/close`: close the current session and land in the most recently created other session.
+	 * With no other session running, closing quits pi. The session file stays either way.
+	 */
+	private async handleCloseCommand(): Promise<void> {
+		this.clearStatusIndicator();
+		const currentId = this.sessionManager.getSessionId();
+		const entry = this.host.get(currentId);
+		const others = this.host.list().filter((session) => session.id !== currentId);
+		if (others.length === 0) {
+			const confirmed = await this.showExtensionConfirm(
+				"Close session",
+				"This is the only session; closing it quits pi. The session file stays.",
+			);
+			if (confirmed) await this.shutdown();
+			return;
+		}
+		if (this.extensionDialogs.length > 0) {
+			this.showStatus("Answer the open dialog before closing the session");
+			return;
+		}
+		const target = this.host.get(others[others.length - 1].id);
+		if (!target || !entry) return;
+		if (!(await this.confirmSessionSwitch("resume", target.info().sessionFile))) {
+			this.showStatus("Close cancelled");
+			return;
+		}
+		await this.switchToHostedSession(target);
+		this.dropDeferredUI(entry.runtime.session);
+		await this.host.close(currentId);
+		this.showStatus(`Closed session; now in ${target.info().name ?? target.id.slice(0, 8)}`);
+	}
+
+	/** Drop UI calls of a session that is closing; their callers' session is gone. */
+	private dropDeferredUI(session: AgentSession): void {
+		const dropped = this.deferredExtensionUI.filter((call) => call.session === session);
+		this.deferredExtensionUI = this.deferredExtensionUI.filter((call) => call.session !== session);
+		for (const call of dropped) call.cancel(new Error("Session closed"));
 	}
 
 	private async handleClearCommand(): Promise<void> {

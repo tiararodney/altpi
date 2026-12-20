@@ -16,7 +16,8 @@ pi --resume
 Leaving a session does not end it: `/new`, `/resume`, `/fork`, and `/import` switch to the target
 session and keep the current one running in the background. `/sessions` (or `alt+s`) lists the
 sessions running in this pi with their status, ownership, and unread output and switches between
-them; `alt+]` and `alt+[` cycle through them. A background session that finishes a turn or waits
+them; `alt+shift+right` and `alt+shift+left` cycle (`alt+]`/`alt+[` also work where terminals
+deliver them). A background session that finishes a turn or waits
 for a confirmation is marked in the list and in the footer strip, and its UI prompts wait until
 you switch to it. Exiting pi asks first when other sessions are still running and shuts them all
 down.

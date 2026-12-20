@@ -9,6 +9,7 @@ import type { KeybindingsManager } from "../../../core/keybindings.ts";
 import type { HostedSessionInfo, HostedSessionStatus } from "../../../core/session-host.ts";
 import { shortenHomePath } from "../../../utils/paths.ts";
 import { theme } from "../theme/theme.ts";
+import { keyHint } from "./keybinding-hints.ts";
 
 const STATUS_MARKERS: Record<HostedSessionStatus, string> = {
 	starting: "…",
@@ -81,7 +82,13 @@ export class SessionSwitcherComponent implements Component, Focusable {
 		}
 		const confirming = this.confirmingCloseId
 			? theme.fg("warning", ` Close "${this.confirmingCloseId}"? The session file stays. Confirm/cancel.`)
-			: theme.fg("muted", " Enter switches · Esc closes");
+			: [
+					keyHint("tui.select.confirm", "switch"),
+					keyHint("app.session.delete", "close"),
+					keyHint("app.session.rename", "rename"),
+					keyHint("app.session.abort", "abort"),
+					keyHint("tui.select.cancel", "close overlay"),
+				].join(" · ");
 		lines.push(confirming);
 		return lines.map((line) => truncateToWidth(line, width, "…"));
 	}

@@ -109,3 +109,30 @@ core dependency is `ctx.sessions` from slice 2.
   an idle parent exactly once; wait cursor prevents duplicates.
 - Policy: `maxChildren` enforced, `childrenCanSpawn` off blocks grandchild spawn,
   `allowDrive` gates driving non-owned sessions.
+
+## Implementation notes (slice 4)
+
+As built, in `src/extensions/sessions/` (built-in, tools `defaultActive: false` — the default-off
+gate: the model gets them only via `--tools +sessions_...` or `defaultTools`):
+
+- Tools: `sessions_list`, `sessions_status`, `sessions_read`, `sessions_spawn`, `sessions_send`,
+  `sessions_abort`, `sessions_close`, `sessions_wait`. Scoping rides entirely in `sessionConfig`
+  (tools, model, thinking level through `sessionConfig.options`), so `sessions_spawn` takes
+  `{ prompt, identity, cwd, sessionConfig, notify }` — no separate model/name parameters.
+- `sessions_spawn` is `facade.acquire`: get-or-create by `identity` (`user:...`), owner attributed
+  to the calling session. Policy enforced in the tool layer: `maxChildren` (default 8),
+  `childrenCanSpawn` (a child spawns only when its owner grants it), and `config.orchestrator.spawnScope`
+  merges under the spawn's config (`mergeSessionConfigs`).
+- Driving (`send`/`abort`/`close`) is owner-only; `config.orchestrator.allowDrive` on the target
+  widens it to named owner session ids.
+- The push: attention events of owned sessions are injected as a `custom` message (`sessions`) into
+  the owner's conversation. `notify: false` on the child mutes it. `autoWake: true` on the owner
+  turns the injection into the wake (`sendMessage(..., { triggerTurn: true })` while idle) instead
+  of a separate prompt.
+- `sessions_wait` long-polls a bounded event ring with a per-caller cursor; injected events advance
+  the owner's cursor, so push and wait never double-report. First wait starts "from now".
+- Not built yet: the planned structured `sessions_spawn` result ("what is armed"), per-child push
+  routing to owners that are themselves background sessions across pi processes (XMPP bridges that),
+  and cross-process push (the XMPP bridge covers that). The tool surface, policy, push, and wait
+  cursor are unit-tested in `test/sessions-extension.test.ts` against a captured `pi` and a facade
+  test double.

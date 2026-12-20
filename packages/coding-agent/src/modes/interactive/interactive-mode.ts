@@ -131,6 +131,7 @@ import {
 	MissingSessionCwdError,
 } from "../../core/session-cwd.ts";
 import type { HostedSession, SessionHost } from "../../core/session-host.ts";
+import { shortSessionId } from "../../core/session-host.ts";
 import {
 	type SessionEntry,
 	SessionManager,
@@ -212,7 +213,7 @@ import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { editInExternalEditor, stopForExternalEditor } from "./external-editor.ts";
-import { gateExtensionUIContext } from "./gated-ui-context.ts";
+import { type GatedUIContextControl, gateExtensionUIContext } from "./gated-ui-context.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchPenalty, getModelSearchText } from "./model-search.ts";
 import { ProgramResumeReporter } from "./program-resume-reporter.ts";
@@ -544,6 +545,8 @@ interface DeferredExtensionUICall {
 	kind: "prompt" | "notice";
 	/** Runs the held call and settles the promise its caller awaits. */
 	run: () => Promise<void>;
+	/** Settles the caller's promise with an error, for a session that is closing. */
+	cancel: (error: Error) => void;
 }
 
 interface ExtensionChangelogUpdate {
@@ -607,6 +610,8 @@ export class InteractiveMode {
 	private host: SessionHost;
 	/** UI calls of sessions that are not on screen, run when their session becomes active. */
 	private deferredExtensionUI: DeferredExtensionUICall[] = [];
+	/** Per-session gate controls, to suspend a session's prompts when the UI leaves it. */
+	private sessionGates = new Map<AgentSession, GatedUIContextControl>();
 	private sessionStrip: SessionStripComponent;
 	private renderer: TuiMainScreen | TuiAltScreen;
 	private ui: TUI;
@@ -781,6 +786,9 @@ export class InteractiveMode {
 		this.host = options.sessionHost;
 		this.host.adopt(runtimeHost);
 		this.host.setProjectTrustContextFactory((cwd) => this.createProjectTrustContext(cwd));
+		// A session whose stored cwd is missing continues in the current session's cwd, like the
+		// wrapper's replacement flows did.
+		this.host.setCurrentCwd(() => this.sessionManager.getCwd());
 		setCapabilityOverrides(this.settingsManager.getTerminalCapabilityOverrides());
 		const tuiMode = options.tuiMode ?? this.settingsManager.getTuiMode();
 		this.options = { ...options, tuiMode };
@@ -2926,10 +2934,12 @@ export class InteractiveMode {
 
 	private createExtensionUIContext(): ExtensionUIContext {
 		const forSession = this.session;
-		return gateExtensionUIContext(this.createActiveExtensionUIContext(), {
+		const { context, control } = gateExtensionUIContext(this.createActiveExtensionUIContext(), {
 			isCurrent: () => this.session === forSession,
 			defer: (kind, run) => this.deferExtensionUI(kind, forSession, run),
 		});
+		this.sessionGates.set(forSession, control);
+		return context;
 	}
 
 	/** Hold a UI call of a session that is not on screen; it runs when the session becomes active. */
@@ -2945,6 +2955,7 @@ export class InteractiveMode {
 						reject(error);
 					}
 				},
+				cancel: reject,
 			});
 		});
 		this.host.get(session.sessionManager.getSessionId())?.attention(kind === "prompt" ? "prompt" : "notice");
@@ -3626,6 +3637,11 @@ export class InteractiveMode {
 			if (text === "/logout") {
 				this.showOAuthSelector("logout");
 				this.editor.setText("");
+				return;
+			}
+			if (text === "/close") {
+				this.editor.setText("");
+				await this.handleCloseCommand();
 				return;
 			}
 			if (text === "/new") {
@@ -4708,7 +4724,7 @@ export class InteractiveMode {
 		if (!options?.fromSignal) {
 			const running = this.host.list();
 			if (running.length > 1) {
-				const names = running.map((session) => `  ${session.name ?? session.id.slice(0, 8)}`).join("\n");
+				const names = running.map((session) => `  ${session.name ?? shortSessionId(session.id)}`).join("\n");
 				const confirmed = await this.showExtensionConfirm(
 					"Quit pi",
 					`${running.length} sessions are still running and will be shut down:\n${names}`,
@@ -6287,10 +6303,11 @@ export class InteractiveMode {
 		if (next && next.id !== currentId) await this.switchToHostedId(next.id);
 	}
 
-	/** Switch the UI to a hosted session by id, unless extensions veto the switch. */
+	/** Switch the UI to a hosted session by id, unless a dialog or extension keeps the view. */
 	private async switchToHostedId(sessionId: string): Promise<void> {
 		const entry = this.host.get(sessionId);
 		if (!entry || sessionId === this.sessionManager.getSessionId()) return;
+		if (!(await this.prepareViewSwitch())) return;
 		await this.switchToHostedSession(entry);
 	}
 
@@ -6308,20 +6325,38 @@ export class InteractiveMode {
 		});
 	}
 
+	/**
+	 * Suspend the active session's followable prompts (they re-run when it returns) and report
+	 * whether the view may switch: `editor` and `custom` dialogs cannot follow a session.
+	 */
+	private async prepareViewSwitch(): Promise<boolean> {
+		this.sessionGates.get(this.session)?.suspend();
+		// Dismissal settles the dialog through its promise chain; give it a turn to unwind.
+		await new Promise((resolve) => setImmediate(resolve));
+		if (this.extensionDialogs.length > 0) {
+			this.showStatus("Answer the open dialog before switching sessions");
+			return false;
+		}
+		return true;
+	}
+
 	/** Whether extensions let the UI leave the current session. */
 	private async confirmSessionSwitch(
 		reason: "new" | "resume",
 		targetSessionFile: string | undefined,
 	): Promise<boolean> {
-		// A dialog of the leaving session is modal and cannot move between views yet; answer it first.
-		if (this.extensionDialogs.length > 0) {
-			this.showStatus("Answer the open dialog before switching sessions");
+		if (!(await this.prepareViewSwitch())) {
 			return false;
 		}
 		const leaving = this.session;
 		if (!leaving.extensionRunner.hasHandlers("session_before_switch")) return true;
 		const result = await leaving.extensionRunner.emit({ type: "session_before_switch", reason, targetSessionFile });
-		return result?.cancel !== true;
+		if (result?.cancel === true) {
+			// Staying: the suspended prompts come back to the front.
+			await this.flushDeferredUI(this.session);
+			return false;
+		}
+		return true;
 	}
 
 	/**
@@ -6354,6 +6389,8 @@ export class InteractiveMode {
 			const entry = await this.host.open(sessionPath, {
 				sessionDir: this.sessionManager.getCustomSessionDir(),
 			});
+			// Resuming the session already on screen: nothing switches.
+			if (entry.runtime === this.runtimeHost) return { cancelled: false };
 			const result = await this.switchToHostedSession(entry, options?.withSession);
 			if (result.cancelled) {
 				return result;
@@ -6364,16 +6401,30 @@ export class InteractiveMode {
 			if (error instanceof MissingSessionCwdError) {
 				switch (await this.promptForMissingSessionCwd(error)) {
 					case "continue": {
-						const entry = await this.host.open(sessionPath, {
-							sessionDir: this.sessionManager.getCustomSessionDir(),
-							cwdOverride: error.issue.fallbackCwd,
-						});
-						const result = await this.switchToHostedSession(entry, options?.withSession);
-						if (!result.cancelled) this.showStatus(`Resumed session in ${error.issue.fallbackCwd}`);
-						return result;
+						try {
+							const entry = await this.host.open(sessionPath, {
+								sessionDir: this.sessionManager.getCustomSessionDir(),
+								cwdOverride: error.issue.fallbackCwd,
+							});
+							const result = await this.switchToHostedSession(entry, options?.withSession);
+							if (!result.cancelled) this.showStatus(`Resumed session in ${error.issue.fallbackCwd}`);
+							return result;
+						} catch (retryError) {
+							this.showError(
+								`Failed to resume session: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
+							);
+							return { cancelled: true };
+						}
 					}
 					case "fork":
-						return this.switchToForkedSession(sessionPath, error.issue.fallbackCwd, options);
+						try {
+							return await this.switchToForkedSession(sessionPath, error.issue.fallbackCwd, options);
+						} catch (retryError) {
+							this.showError(
+								`Failed to fork session: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
+							);
+							return { cancelled: true };
+						}
 					case undefined:
 						this.showStatus("Resume cancelled");
 						return { cancelled: true };
@@ -6417,14 +6468,14 @@ export class InteractiveMode {
 			return this.runtimeHost.fork(entryId, options);
 		}
 		// A dialog of the leaving session is modal and cannot move between views yet; answer it first.
-		if (this.extensionDialogs.length > 0) {
-			this.showStatus("Answer the open dialog before switching sessions");
+		if (!(await this.prepareViewSwitch())) {
 			return { cancelled: true };
 		}
 		const leaving = this.session;
 		if (leaving.extensionRunner.hasHandlers("session_before_fork")) {
 			const result = await leaving.extensionRunner.emit({ type: "session_before_fork", entryId, position });
 			if (result?.cancel === true) {
+				await this.flushDeferredUI(this.session);
 				return { cancelled: true };
 			}
 		}
@@ -7296,13 +7347,25 @@ export class InteractiveMode {
 			if (error instanceof MissingSessionCwdError) {
 				switch (await this.promptForMissingSessionCwd(error)) {
 					case "continue": {
-						await this.importToHostedSession(inputPath, error.issue.fallbackCwd);
-						this.showStatus(`Session imported from: ${inputPath}`);
+						try {
+							await this.importToHostedSession(inputPath, error.issue.fallbackCwd);
+							this.showStatus(`Session imported from: ${inputPath}`);
+						} catch (retryError) {
+							this.showError(
+								`Failed to import session: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
+							);
+						}
 						return;
 					}
 					case "fork": {
-						const result = await this.switchToForkedSession(inputPath, error.issue.fallbackCwd);
-						if (result.cancelled) this.showStatus("Import cancelled");
+						try {
+							const result = await this.switchToForkedSession(inputPath, error.issue.fallbackCwd);
+							if (result.cancelled) this.showStatus("Import cancelled");
+						} catch (retryError) {
+							this.showError(
+								`Failed to import session: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
+							);
+						}
 						return;
 					}
 					case undefined:
@@ -7633,6 +7696,46 @@ export class InteractiveMode {
 		this.chatContainer.addChild(new Markdown(hotkeys.trim(), 1, 1, this.getMarkdownThemeWithSettings()));
 		this.chatContainer.addChild(new DynamicBorder());
 		this.ui.requestRender();
+	}
+
+	/**
+	 * `/close`: close the current session and land in the most recently created other session.
+	 * With no other session running, closing quits pi. The session file stays either way.
+	 */
+	private async handleCloseCommand(): Promise<void> {
+		this.clearStatusIndicator();
+		const currentId = this.sessionManager.getSessionId();
+		const entry = this.host.get(currentId);
+		const others = this.host.list().filter((session) => session.id !== currentId);
+		if (others.length === 0) {
+			const confirmed = await this.showExtensionConfirm(
+				"Close session",
+				"This is the only session; closing it quits pi. The session file stays.",
+			);
+			if (confirmed) await this.shutdown();
+			return;
+		}
+		if (!(await this.prepareViewSwitch())) {
+			await this.flushDeferredUI(this.session);
+			return;
+		}
+		const target = this.host.get(others[others.length - 1].id);
+		if (!target || !entry) return;
+		if (!(await this.confirmSessionSwitch("resume", target.info().sessionFile))) {
+			this.showStatus("Close cancelled");
+			return;
+		}
+		await this.switchToHostedSession(target);
+		this.dropDeferredUI(entry.runtime.session);
+		await this.host.close(currentId);
+		this.showStatus(`Closed session; now in ${target.info().name ?? shortSessionId(target.id)}`);
+	}
+
+	/** Drop UI calls of a session that is closing; their callers' session is gone. */
+	private dropDeferredUI(session: AgentSession): void {
+		const dropped = this.deferredExtensionUI.filter((call) => call.session === session);
+		this.deferredExtensionUI = this.deferredExtensionUI.filter((call) => call.session !== session);
+		for (const call of dropped) call.cancel(new Error("Session closed"));
 	}
 
 	private async handleClearCommand(): Promise<void> {

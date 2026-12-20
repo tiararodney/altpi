@@ -3,6 +3,7 @@ import codemodeExtension from "./codemode/index.ts";
 import llamaExtension from "./llama/index.ts";
 import mcpExtension from "./mcp/index.ts";
 import sessionConfigExtension from "./session-config/index.ts";
+import sessionsExtension from "./sessions/index.ts";
 import toolSearchExtension from "./tool-search/index.ts";
 
 export const builtInExtensions: InlineExtension[] = [
@@ -13,4 +14,5 @@ export const builtInExtensions: InlineExtension[] = [
 	{ name: "tool-search", factory: toolSearchExtension, replaceable: true, builtin: true },
 	{ name: "mcp", factory: mcpExtension, replaceable: true, builtin: true },
 	{ name: "session-config", factory: sessionConfigExtension, replaceable: true, builtin: true },
+	{ name: "sessions", factory: sessionsExtension, replaceable: true, builtin: true },
 ];

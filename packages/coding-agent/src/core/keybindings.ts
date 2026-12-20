@@ -82,8 +82,14 @@ const APP_KEYBINDINGS = {
 	"app.session.fork": { defaultKeys: [], description: "Fork current session" },
 	"app.session.resume": { defaultKeys: [], description: "Resume a session" },
 	"app.session.switcher": { defaultKeys: "alt+s", description: "Open the session switcher" },
-	"app.session.next": { defaultKeys: "alt+]", description: "Switch to the next session" },
-	"app.session.previous": { defaultKeys: "alt+[", description: "Switch to the previous session" },
+	"app.session.next": {
+		defaultKeys: ["alt+shift+right", "alt+]"],
+		description: "Switch to the next session",
+	},
+	"app.session.previous": {
+		defaultKeys: ["alt+shift+left", "alt+["],
+		description: "Switch to the previous session",
+	},
 	"app.session.abort": { defaultKeys: [], description: "Abort the selected session's turn (session switcher)" },
 	"app.tree.foldOrUp": {
 		defaultKeys: process.platform === "darwin" ? ["alt+left", "ctrl+left"] : ["ctrl+left", "alt+left"],

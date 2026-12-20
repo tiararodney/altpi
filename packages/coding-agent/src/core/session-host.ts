@@ -26,6 +26,14 @@ import { getResourcePathKey } from "./source-info.ts";
 export type HostedSessionStatus = "starting" | "running" | "idle" | "attention" | "error";
 
 /**
+ * Short display id: the id's tail. Session ids are uuidv7 (time-ordered), so heads collide for
+ * sessions created in the same instant while tails stay unique.
+ */
+export function shortSessionId(id: string): string {
+	return id.slice(-8);
+}
+
+/**
  * Why a session needs the user or its owner: it settled after a turn ("finished, your move"), a
  * confirmation or input prompt is pending, its owner closed, or it failed to start.
  */
@@ -58,6 +66,8 @@ export interface HostedSession {
 	info(): HostedSessionInfo;
 	prompt(text: string, options?: PromptOptions): Promise<void>;
 	abort(): Promise<void>;
+	/** Transcript tail as plain `role: text` lines, newest last. */
+	read(limit?: number): string[];
 	/** Reset `unreadCount` and clear `attention` back to `idle`. */
 	acknowledge(): void;
 	/** Flag the session as needing attention, e.g. for a pending confirmation prompt. */
@@ -101,6 +111,10 @@ export interface SessionHostFacade {
 	close(sessionId: string): Promise<void>;
 	list(): HostedSessionInfo[];
 	get(sessionId: string): HostedSessionInfo | undefined;
+	/** The session's config layer (normalized), for policy checks like `config.orchestrator`. */
+	configOf(sessionId: string): SessionConfig | undefined;
+	/** Transcript tail as plain `role: text` lines, newest last. */
+	read(sessionId: string, limit?: number): string[];
 	subscribe(listener: (event: HostEvent) => void): () => void;
 }
 
@@ -110,12 +124,18 @@ export interface SessionHostOptions {
 	createRuntime: CreateAgentSessionRuntimeFactory;
 	/** Project trust prompt for spawned sessions, from the app that owns the UI. */
 	projectTrustContextFactory?: (cwd: string) => ProjectTrustContext;
+	/**
+	 * Where a session whose stored cwd is missing continues (the app's current cwd). Default:
+	 * `process.cwd()`.
+	 */
+	currentCwd?: () => string;
 }
 
 export class SessionHost {
 	private readonly agentDir: string;
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
 	private projectTrustContextFactory: ((cwd: string) => ProjectTrustContext) | undefined;
+	private currentCwd: () => string;
 	private readonly sessions = new Map<string, HostedSessionImpl>();
 	private readonly idsByFile = new Map<string, string>();
 	private readonly idsByIdentity = new Map<string, string>();
@@ -126,11 +146,17 @@ export class SessionHost {
 		this.agentDir = resolvePath(options.agentDir);
 		this.createRuntime = options.createRuntime;
 		this.projectTrustContextFactory = options.projectTrustContextFactory;
+		this.currentCwd = options.currentCwd ?? (() => process.cwd());
 	}
 
 	/** Set the project trust prompt for spawned sessions, from the app that owns the UI. */
 	setProjectTrustContextFactory(factory: (cwd: string) => ProjectTrustContext): void {
 		this.projectTrustContextFactory = factory;
+	}
+
+	/** Set where a session whose stored cwd is missing continues, from the app that owns the UI. */
+	setCurrentCwd(currentCwd: () => string): void {
+		this.currentCwd = currentCwd;
 	}
 
 	/**
@@ -288,6 +314,8 @@ export class SessionHost {
 			close: (id) => this.close(id),
 			list: () => this.list(),
 			get: (id) => this.get(id)?.info(),
+			configOf: (id) => this.mustGet(id).runtime.session.sessionManager.getSessionConfig(),
+			read: (id, limit) => this.mustGet(id).read(limit),
 			subscribe: (listener) => this.subscribe(listener),
 		};
 	}
@@ -324,6 +352,7 @@ export class SessionHost {
 		try {
 			const runtime = await createAgentSessionRuntime(this.createRuntime, {
 				cwd: sessionManager.getCwd(),
+				currentCwd: this.currentCwd(),
 				agentDir: this.agentDir,
 				sessionManager,
 				sessionStartEvent: options.sessionStartEvent,
@@ -401,6 +430,25 @@ class HostedSessionImpl implements HostedSession {
 
 	async abort(): Promise<void> {
 		await this.runtime.session.abort();
+	}
+
+	read(limit = 20): string[] {
+		const lines: string[] = [];
+		for (const entry of this.sessionManager.getEntries()) {
+			if (entry.type !== "message") continue;
+			const message = entry.message;
+			if (message.role !== "user" && message.role !== "assistant") continue;
+			const content = message.content;
+			const text =
+				typeof content === "string"
+					? content
+					: content
+							.filter((block) => block.type === "text")
+							.map((block) => block.text)
+							.join(" ");
+			lines.push(`${message.role}: ${text}`);
+		}
+		return lines.slice(-limit);
 	}
 
 	acknowledge(): void {

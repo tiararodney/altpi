@@ -525,6 +525,8 @@ export async function createAgentSessionRuntime(
 	createRuntime: CreateAgentSessionRuntimeFactory,
 	options: {
 		cwd: string;
+		/** Where a session whose stored cwd is missing continues; defaults to `cwd`. */
+		currentCwd?: string;
 		agentDir: string;
 		sessionManager: SessionManager;
 		sessionStartEvent?: SessionStartEvent;
@@ -532,7 +534,7 @@ export async function createAgentSessionRuntime(
 		projectTrustContext?: ProjectTrustContext;
 	},
 ): Promise<AgentSessionRuntime> {
-	assertSessionCwdExists(options.sessionManager, options.cwd);
+	assertSessionCwdExists(options.sessionManager, options.currentCwd ?? options.cwd);
 	const result = await createRuntime(options);
 	return new AgentSessionRuntime(
 		result.session,

@@ -309,6 +309,7 @@ describe("SessionHost", () => {
 
 		await facade.send(child.id, "do the work");
 		expect(host.get(child.id)?.info().status).toBe("attention");
+		expect(facade.read(child.id, 5).some((line) => line.startsWith("user: do the work"))).toBe(true);
 
 		expect(
 			facade

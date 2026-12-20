@@ -83,15 +83,20 @@ As built, with the remaining gaps:
   the stale entry.
 - Background UI: prompts and notices of a session that is not on screen are deferred (their
   promises wait) and flag `attention("prompt"/"notice")`; they run in order when the session
-  becomes active (`gated-ui-context.ts`). Visual setters (widgets, footer, status, editor text)
-  defer the same way. Still forwarded while background: `onTerminalInput`, `getEditorText`,
-  `addAutocompleteProvider`, and `setEditor`. Switching is blocked while a modal dialog is open
-  ("answer it first"); making a dialog follow its session remains future work.
+  becomes active (`gated-ui-context.ts`). Visual setters (widgets, footer, status, editor text,
+  autocomplete, custom editor) defer the same way; `onTerminalInput` stays subscribed but silent
+  while background and `getEditorText` answers empty. The gate is unit-tested in
+  `test/gated-ui-context.test.ts`. Prompts follow their session: `suspend()` dismisses the open
+  `select`/`confirm`/`input` dialogs and re-queues them for the session's return (their callers
+  keep waiting). `editor` and `custom` dialogs cannot be dismissed programmatically, so switching
+  stays blocked while one of those is open.
 - `/sessions` (`app.session.switcher`, `alt+s`) lists hosted sessions with status, owner/identity
   badges, and unread counts; Enter switches, Esc closes, `app.session.delete` (`ctrl+d`) closes a
   session with confirmation (the file stays), `app.session.rename` (`ctrl+r`) renames it, and
-  `app.session.abort` (unbound by default) aborts its turn. `app.session.next`/`previous` (`alt+]`,
-  `alt+[`) cycle. Bracket-key parsing on real terminals is unverified.
+  `app.session.abort` (unbound by default) aborts its turn. `app.session.next`/`previous` cycle:
+  `alt+shift+right`/`alt+shift+left` are the defaults, with `alt+]`/`alt+[` as secondary bindings —
+  `alt+[` cannot parse in classic terminals (`ESC [` is the CSI sequence prefix) and bracket
+  keycaps vary by keyboard layout, so the arrows lead.
 - The footer strip appears above the footer when more than one session is hosted; the `/resume`
   picker and the switcher show owner (`↑name`) and identity badges.
 - Exit confirms when more than one session runs ("N sessions are still running") and shuts them

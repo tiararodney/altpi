@@ -116,12 +116,18 @@ export interface SessionHostOptions {
 	createRuntime: CreateAgentSessionRuntimeFactory;
 	/** Project trust prompt for spawned sessions, from the app that owns the UI. */
 	projectTrustContextFactory?: (cwd: string) => ProjectTrustContext;
+	/**
+	 * Where a session whose stored cwd is missing continues (the app's current cwd). Default:
+	 * `process.cwd()`.
+	 */
+	currentCwd?: () => string;
 }
 
 export class SessionHost {
 	private readonly agentDir: string;
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
 	private projectTrustContextFactory: ((cwd: string) => ProjectTrustContext) | undefined;
+	private currentCwd: () => string;
 	private readonly sessions = new Map<string, HostedSessionImpl>();
 	private readonly idsByFile = new Map<string, string>();
 	private readonly idsByIdentity = new Map<string, string>();
@@ -132,11 +138,17 @@ export class SessionHost {
 		this.agentDir = resolvePath(options.agentDir);
 		this.createRuntime = options.createRuntime;
 		this.projectTrustContextFactory = options.projectTrustContextFactory;
+		this.currentCwd = options.currentCwd ?? (() => process.cwd());
 	}
 
 	/** Set the project trust prompt for spawned sessions, from the app that owns the UI. */
 	setProjectTrustContextFactory(factory: (cwd: string) => ProjectTrustContext): void {
 		this.projectTrustContextFactory = factory;
+	}
+
+	/** Set where a session whose stored cwd is missing continues, from the app that owns the UI. */
+	setCurrentCwd(currentCwd: () => string): void {
+		this.currentCwd = currentCwd;
 	}
 
 	/**
@@ -332,6 +344,7 @@ export class SessionHost {
 		try {
 			const runtime = await createAgentSessionRuntime(this.createRuntime, {
 				cwd: sessionManager.getCwd(),
+				currentCwd: this.currentCwd(),
 				agentDir: this.agentDir,
 				sessionManager,
 				sessionStartEvent: options.sessionStartEvent,

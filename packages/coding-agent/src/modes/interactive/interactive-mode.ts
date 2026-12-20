@@ -213,7 +213,7 @@ import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { editInExternalEditor, stopForExternalEditor } from "./external-editor.ts";
-import { gateExtensionUIContext } from "./gated-ui-context.ts";
+import { type GatedUIContextControl, gateExtensionUIContext } from "./gated-ui-context.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchPenalty, getModelSearchText } from "./model-search.ts";
 import { ProgramResumeReporter } from "./program-resume-reporter.ts";
@@ -610,6 +610,8 @@ export class InteractiveMode {
 	private host: SessionHost;
 	/** UI calls of sessions that are not on screen, run when their session becomes active. */
 	private deferredExtensionUI: DeferredExtensionUICall[] = [];
+	/** Per-session gate controls, to suspend a session's prompts when the UI leaves it. */
+	private sessionGates = new Map<AgentSession, GatedUIContextControl>();
 	private sessionStrip: SessionStripComponent;
 	private renderer: TuiMainScreen | TuiAltScreen;
 	private ui: TUI;
@@ -2932,10 +2934,12 @@ export class InteractiveMode {
 
 	private createExtensionUIContext(): ExtensionUIContext {
 		const forSession = this.session;
-		return gateExtensionUIContext(this.createActiveExtensionUIContext(), {
+		const { context, control } = gateExtensionUIContext(this.createActiveExtensionUIContext(), {
 			isCurrent: () => this.session === forSession,
 			defer: (kind, run) => this.deferExtensionUI(kind, forSession, run),
 		});
+		this.sessionGates.set(forSession, control);
+		return context;
 	}
 
 	/** Hold a UI call of a session that is not on screen; it runs when the session becomes active. */
@@ -6299,10 +6303,11 @@ export class InteractiveMode {
 		if (next && next.id !== currentId) await this.switchToHostedId(next.id);
 	}
 
-	/** Switch the UI to a hosted session by id, unless extensions veto the switch. */
+	/** Switch the UI to a hosted session by id, unless a dialog or extension keeps the view. */
 	private async switchToHostedId(sessionId: string): Promise<void> {
 		const entry = this.host.get(sessionId);
 		if (!entry || sessionId === this.sessionManager.getSessionId()) return;
+		if (!(await this.prepareViewSwitch())) return;
 		await this.switchToHostedSession(entry);
 	}
 
@@ -6320,20 +6325,38 @@ export class InteractiveMode {
 		});
 	}
 
+	/**
+	 * Suspend the active session's followable prompts (they re-run when it returns) and report
+	 * whether the view may switch: `editor` and `custom` dialogs cannot follow a session.
+	 */
+	private async prepareViewSwitch(): Promise<boolean> {
+		this.sessionGates.get(this.session)?.suspend();
+		// Dismissal settles the dialog through its promise chain; give it a turn to unwind.
+		await new Promise((resolve) => setImmediate(resolve));
+		if (this.extensionDialogs.length > 0) {
+			this.showStatus("Answer the open dialog before switching sessions");
+			return false;
+		}
+		return true;
+	}
+
 	/** Whether extensions let the UI leave the current session. */
 	private async confirmSessionSwitch(
 		reason: "new" | "resume",
 		targetSessionFile: string | undefined,
 	): Promise<boolean> {
-		// A dialog of the leaving session is modal and cannot move between views yet; answer it first.
-		if (this.extensionDialogs.length > 0) {
-			this.showStatus("Answer the open dialog before switching sessions");
+		if (!(await this.prepareViewSwitch())) {
 			return false;
 		}
 		const leaving = this.session;
 		if (!leaving.extensionRunner.hasHandlers("session_before_switch")) return true;
 		const result = await leaving.extensionRunner.emit({ type: "session_before_switch", reason, targetSessionFile });
-		return result?.cancel !== true;
+		if (result?.cancel === true) {
+			// Staying: the suspended prompts come back to the front.
+			await this.flushDeferredUI(this.session);
+			return false;
+		}
+		return true;
 	}
 
 	/**
@@ -6445,14 +6468,14 @@ export class InteractiveMode {
 			return this.runtimeHost.fork(entryId, options);
 		}
 		// A dialog of the leaving session is modal and cannot move between views yet; answer it first.
-		if (this.extensionDialogs.length > 0) {
-			this.showStatus("Answer the open dialog before switching sessions");
+		if (!(await this.prepareViewSwitch())) {
 			return { cancelled: true };
 		}
 		const leaving = this.session;
 		if (leaving.extensionRunner.hasHandlers("session_before_fork")) {
 			const result = await leaving.extensionRunner.emit({ type: "session_before_fork", entryId, position });
 			if (result?.cancel === true) {
+				await this.flushDeferredUI(this.session);
 				return { cancelled: true };
 			}
 		}
@@ -7692,8 +7715,8 @@ export class InteractiveMode {
 			if (confirmed) await this.shutdown();
 			return;
 		}
-		if (this.extensionDialogs.length > 0) {
-			this.showStatus("Answer the open dialog before closing the session");
+		if (!(await this.prepareViewSwitch())) {
+			await this.flushDeferredUI(this.session);
 			return;
 		}
 		const target = this.host.get(others[others.length - 1].id);

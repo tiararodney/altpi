@@ -8,16 +8,24 @@ import { describe, expect, it } from "vitest";
 import type { ExtensionUIContext } from "../src/core/extensions/types.ts";
 import { gateExtensionUIContext } from "../src/modes/interactive/gated-ui-context.ts";
 
-function makeHarness() {
+function makeHarness(options: { pendingSelect?: boolean } = {}) {
 	const calls: string[] = [];
 	const deferred: Array<{ kind: string; run: () => Promise<void> }> = [];
 	let current = true;
 	let inputHandler: ((data: string) => unknown) | undefined;
+	let releaseSelect: (value: string) => void = () => {};
 
 	const ui = {
-		select: async (title: string) => {
+		select: async (title: string, _options: string[], opts?: { signal?: AbortSignal }) => {
 			calls.push(`select:${title}`);
-			return "choice";
+			if (!options.pendingSelect) return "choice";
+			return new Promise<string>((resolve) => {
+				releaseSelect = resolve;
+				opts?.signal?.addEventListener("abort", () => {
+					calls.push("dismissed");
+					resolve("dismissed");
+				});
+			});
 		},
 		confirm: async () => {
 			calls.push("confirm");
@@ -63,8 +71,10 @@ function makeHarness() {
 	return {
 		calls,
 		deferred,
-		gated,
+		gated: gated.context,
+		suspend: gated.control.suspend,
 		inputHandler: () => inputHandler as (data: string) => unknown,
+		releaseSelect: (value: string) => releaseSelect(value),
 		toBackground: () => {
 			current = false;
 		},
@@ -131,6 +141,31 @@ describe("gateExtensionUIContext", () => {
 		expect(received).toEqual(["k"]);
 		unsubscribe();
 		expect(harness.calls).toContain("unsubscribe");
+	});
+
+	it("suspends an open prompt and re-runs it when the session returns", async () => {
+		const harness = makeHarness({ pendingSelect: true });
+		const pending = harness.gated.select("Pick", ["a"]);
+		expect(harness.calls).toEqual(["select:Pick"]);
+
+		harness.toBackground();
+		harness.suspend();
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(harness.calls).toEqual(["select:Pick", "dismissed"]);
+
+		// The caller still waits through the dismissal.
+		let settled = false;
+		void pending.then(() => {
+			settled = true;
+		});
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(settled).toBe(false);
+
+		harness.toForeground();
+		await harness.flush();
+		expect(harness.calls.filter((call) => call === "select:Pick")).toHaveLength(2);
+		harness.releaseSelect("yes");
+		await expect(pending).resolves.toBe("yes");
 	});
 
 	it("answers empty editor text for a background session", () => {

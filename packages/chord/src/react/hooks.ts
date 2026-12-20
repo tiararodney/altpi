@@ -59,7 +59,7 @@ export function useHold<C extends Contract>(Type: C, params: ParamsOf<C>): Refer
 	const host = useHost();
 	const key = canonicalJson(params as never, BACKGROUND_CONTEXT);
 	const [held, setHeld] = useState<{ readonly key: string; readonly ref: Reference<C> } | undefined>(undefined);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `key` is `params` by value: an inline object must not re-hold.
+	// `key` is `params` by value: an inline object must not re-hold.
 	useEffect(() => {
 		const ref = host.hold(Type, params, BACKGROUND_CONTEXT);
 		setHeld({ key, ref });
@@ -173,7 +173,7 @@ export function useMessages<N extends string, M>(
 	const language = useSyncExternalStore(state.subscribe, state.read, state.read);
 	useSettled(language);
 	const locale = language?.locale;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new `t` per language, though `t` reads it itself.
+	// A new `t` per language, though `t` reads it itself.
 	return useMemo(() => ({ t: messages.reading(state.read), locale }), [messages, state, language]);
 }
 
@@ -206,7 +206,7 @@ export function useSettled(value: unknown): void {
 	const [ticks, settle] = useReducer(step, 0);
 	const seen = useRef<Seen | undefined>(undefined);
 	// Only after a new value, host or revision, or a settling commit (`ticks`): every branch that acts follows one.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `ticks` runs it after each settling commit, for the next.
+	// `ticks` runs it after each settling commit, for the next.
 	useEffect(() => {
 		if (host === undefined || rendered === undefined) return;
 		const reloads = reloadState(host).read();
